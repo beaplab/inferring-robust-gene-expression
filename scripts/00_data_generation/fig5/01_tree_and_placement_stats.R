@@ -36,7 +36,8 @@ dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
 target_genes <- c('SIT', 'NRT2', 'Flavodoxin')
 lwr_breaks <- round(seq(0, 1, by = 0.05), 2)
 
-all_genes <- list.files(jplace_dir)
+# FAD1 is in the jplace folder but is neither a HK gene nor in the paper
+all_genes <- setdiff(list.files(jplace_dir), 'FAD1')
 genes <- commandArgs(trailingOnly = TRUE)
 if (length(genes) == 0) genes <- all_genes
 

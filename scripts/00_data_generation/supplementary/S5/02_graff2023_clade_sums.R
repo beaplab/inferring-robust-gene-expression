@@ -1,4 +1,4 @@
-# Supp S7, step 02: Flavodoxin metaT, metaG and metaT/HK ratio summed per Graff et al. 2023 clade and sample
+# Supp S5, step 02: Flavodoxin metaT, metaG and metaT/HK ratio summed per Graff et al. 2023 clade and sample
 # (the metaT/metaG ratio sums are those of Fig 2: data/intermediate/fig2/flavodoxin_graff2023_clade_ratios.tsv).
 #
 # As fig2/05: gappa edit extract splits each per-sample jplace into one jplace per clade of
@@ -8,12 +8,12 @@
 #
 # Input:  data/raw/placement/epang_multiplicities_metaT_rawcounts/Flavodoxin   metaT read counts
 #         data/raw/placement/epang_multiplicities_metaG/Flavodoxin             metaG values
-#         data/intermediate/supplementary/S7/Flavodoxin_hkratio_jplace (01; if missing, the copy used for
+#         data/intermediate/supplementary/S5/Flavodoxin_hkratio_jplace (01; if missing, the copy used for
 #         the paper, data/raw/placement/Flavodoxin_hkratios_jplace/Flavodoxin)
 #         data/raw/gene_data/graff2023_flavodoxin_clades.tsv, data/intermediate/fig2/flavodoxin_samples_iron.tsv
-# Output: data/intermediate/supplementary/S7/graff2023_{metaT,metaG,hkratio}_counts.tsv
+# Output: data/intermediate/supplementary/S5/graff2023_{metaT,metaG,hkratio}_counts.tsv
 #           (clade, count, sample, iron_darwin_5m)
-#         data/intermediate/supplementary/S7/graff2023_hkratio_pergene.tsv.gz (sample, clade, geneid, count:
+#         data/intermediate/supplementary/S5/graff2023_hkratio_pergene.tsv.gz (sample, clade, geneid, count:
 #           the HK-ratio multiplicities per unigene, read by the figure for the "same samples, metaG genes"
 #           version of the HK ratio; one table instead of gappa's one file per sample and clade)
 #         the clade jplaces and the per-file multiplicities go to graff2023_extraction/ (not kept)
@@ -22,16 +22,16 @@
 #           phyloplacement_flavodoxin_hkratio_analysis.qmd (extraction of the HK-ratio jplaces)
 #
 # Usage (from the project root):
-#   Rscript scripts/00_data_generation/supplementary/S7/02_graff2023_clade_sums.R [out_dir]
+#   Rscript scripts/00_data_generation/supplementary/S5/02_graff2023_clade_sums.R [out_dir]
 
 source('R/load.R')
 
 args <- commandArgs(trailingOnly = TRUE)
-out_dir <- if (length(args) >= 1) args[1] else p('intermediate', 'supplementary', 'S7')
+out_dir <- if (length(args) >= 1) args[1] else p('intermediate', 'supplementary', 'S5')
 work_dir <- file.path(out_dir, 'graff2023_extraction')
 clade_file <- p('gene_data', 'graff2023_flavodoxin_clades.tsv')
 
-hkratio_dir <- p('intermediate', 'supplementary', 'S7', 'Flavodoxin_hkratio_jplace')
+hkratio_dir <- p('intermediate', 'supplementary', 'S5', 'Flavodoxin_hkratio_jplace')
 if (!dir.exists(hkratio_dir)) hkratio_dir <- p('placement', 'Flavodoxin_hkratios_jplace', 'Flavodoxin')
 
 iron <- read_tsv(p('intermediate', 'fig2', 'flavodoxin_samples_iron.tsv'), show_col_types = FALSE)

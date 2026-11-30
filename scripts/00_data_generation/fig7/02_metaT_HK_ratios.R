@@ -1,4 +1,4 @@
-# Fig 7 (and Supplementary Fig S7 for Flavodoxin): metaT of each SIT / NRT2 / Flavodoxin unigene divided by the metaT of the housekeeping (HK) genes of the
+# Fig 7 (and Supplementary Fig S5 for Flavodoxin): metaT of each SIT / NRT2 / Flavodoxin unigene divided by the metaT of the housekeeping (HK) genes of the
 # same lineage in the same sample, written as new jplaces with the ratios as multiplicities.
 #
 #   ratio(query q, sample s) = metaT(q, s) / GM_g[ HKexpr(g, s, T) ]
@@ -40,7 +40,7 @@
 #           hk_denominators.tsv.gz, pergene_hkratios.tsv.gz (one row per query and sample)
 #         <out>/<gene>_hkratio_jplace/<sample code>.jplace.gz
 #           (the copy used for the paper is data/raw/placement/<gene>_hkratios_jplace/<gene>)
-#         <out>: data/intermediate/fig7 for SIT and NRT2, data/intermediate/supplementary/S7 for Flavodoxin
+#         <out>: data/intermediate/fig7 for SIT and NRT2, data/intermediate/supplementary/S5 for Flavodoxin
 # Run time: ~10 min with 16 cores. Needs gappa.
 # Original: gene_explorer scripts/analysis/generate_ratios_metaT_HK.R
 #
@@ -57,7 +57,7 @@ args <- commandArgs(trailingOnly = TRUE)
 gene <- if (length(args) >= 1) args[1] else 'SIT'
 ncores <- if (length(args) >= 2) as.integer(args[2]) else 16
 stopifnot(gene %in% c('SIT', 'NRT2', 'Flavodoxin'))
-out_base <- if (length(args) >= 3) args[3] else if (gene == 'Flavodoxin') p('intermediate', 'supplementary', 'S7') else
+out_base <- if (length(args) >= 3) args[3] else if (gene == 'Flavodoxin') p('intermediate', 'supplementary', 'S5') else
     p('intermediate', 'fig7')
 
 # Reliability of a denominator (step 5)

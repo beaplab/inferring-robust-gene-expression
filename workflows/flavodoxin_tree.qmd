@@ -1,0 +1,924 @@
+---
+title: "Flavodoxin: from a reference tree to clade-level expression"
+subtitle: "A step-by-step walk-through of the phylogenetic placement analysis behind Figure 2 (right)"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    embed-resources: true
+    fig-align: center
+execute:
+  echo: true
+  warning: false
+  message: false
+knitr:
+  opts_knit:
+    root.dir: ".."
+params:
+  run_ratios: false
+  run_clades: false
+---
+
+<!--
+Render from the project root with the system R (quarto's default R, miniconda, has no tidyverse):
+    QUARTO_R=/usr/bin/R quarto render workflows/flavodoxin_tree.qmd
+Rerun the metaT/HK ratios (~10 min, 16 cores) and the clade sums + factorization (~1 h, gappa) too:
+    QUARTO_R=/usr/bin/R quarto render workflows/flavodoxin_tree.qmd -P run_ratios:true -P run_clades:true
+The reference tree and the placements (sections 2-3) are never run: they take days and need data outside
+the project.
+-->
+
+# Why Flavodoxin?
+
+The *Florenciella* notebook (`workflows/florenciella_parvula.qmd`) followed **one species** and asked which
+of its genes change with iron. This notebook goes the other way. It follows **one gene** in the whole
+community and asks which of its variants change with iron.
+
+Flavodoxin is a good example. It is an electron carrier that replaces ferredoxin, an iron-sulphur protein,
+when iron is scarce, so it is a classic marker of iron limitation. It is spread across many eukaryotic
+lineages, and the variants do not all behave the same way. Graff et al. (2023) described two diatom-rich
+clades: one is **regulated by iron** (clade 2) and the other follows the **diel cycle** (clade 1). In Fig 2
+(left), the *P. calceolata* flavodoxins also responded to iron in different ways. So the question is whether
+metatranscriptomes can tell these patterns apart without assembling or naming every species. The approach
+has four steps:
+
+1. build a **reference tree** of known flavodoxins;
+2. **place** the assembled metatranscriptomic unigenes (MATOU) on it;
+3. normalise each unigene by the expression of the **housekeeping (HK) genes of its own lineage**
+   (metaT/HK ratio);
+4. sum the ratios per **clade** of the tree, and compare low- with high-iron samples.
+
+Each step is checked against an independent measure of abundance, the metagenome (Supp. Fig S5). This
+tells us which results hold up.
+
+The code is folded: click **Show code** above any output, or use the **Code** menu at the top to show all
+of it.
+
+```{r setup}
+source('R/load.R')
+suppressPackageStartupMessages({
+    library(ggtree)
+    library(patchwork)
+    library(ggtext)
+})
+
+fig2_dir <- p('intermediate', 'fig2')
+s5_dir <- p('intermediate', 'supplementary', 'S5')
+factorization_dir <- file.path(fig2_dir, 'flavodoxin_hkratio_factorization')
+
+# First path that exists: the output of a rerun in data/intermediate, else the copy used for the paper
+first_existing <- function(...) {
+    paths <- c(...)
+    found <- paths[file.exists(paths)]
+    if (length(found) == 0) stop('None of these exist: ', str_flatten_comma(paths))
+    found[1]
+}
+```
+
+## Clades and colours
+
+These are the panel definition and the clade names of Fig 2 (`scripts/fig2_species_vs_gene_DE.R`). The plot
+functions are in `R/phylofactorization.R`.
+
+```{r panel}
+graff_labels <- c(clade1_dielcycle = 'Clade 1 (diel cycle)',
+                  clade2_ironlimiting = 'Clade 2 (iron limiting)',
+                  greenalgae_dinos = 'Green algae + dinoflagellates',
+                  basal = 'Rest of the tree')
+clade_short <- c(clade1_dielcycle = 'Clade 1', clade2_ironlimiting = 'Clade 2',
+                 greenalgae_dinos = 'Green algae', basal = 'Basal')
+
+flavodoxin <- list(
+    gene = 'Flavodoxin', variable = 'iron', ylab = 'metaT/HK ratio',
+    tree = file.path(factorization_dir, 'flavo-categorical-factors_tree.newick'),
+    clades = p('gene_data', 'graff2023_flavodoxin_clades.tsv'),
+    counts = file.path(s5_dir, 'graff2023_hkratio_counts.tsv'),
+    strip_title = 'Graff et al.\n2023 clades',
+    facet_labels = graff_labels,
+    clade_colors = c(clade1_dielcycle = '#ffe599', clade2_ironlimiting = '#b4a7d6',
+                     greenalgae_dinos = '#b6d7a8'),
+    exclude_samples = character(),
+    strip_labels = function(clade) clade_short[clade],
+    strip_vertical = TRUE,
+    strip_room = 0.16)
+
+# P. calceolata flavodoxins of Fig 2 (left), with their colour in both panels
+highlight <- tibble(gene = c('CAH0373297', 'CAH0367870', 'CAH0367856', 'CAH0368100', 'CAH0370088', 'CAH0375725'),
+                    color = c('#3887d7', '#e31c1c', '#2eb019', '#f08c00', '#c13fa8', '#00a6a6'))
+
+iron <- env_variables$iron   # iron_darwin_5m, low/high cutoff 5e-4 µmol/L = 0.5 nmol/L
+```
+
+# Building the reference tree (not run)
+
+Placement needs a tree of sequences whose identity we trust. The Flavodoxin tree was built once, by hand,
+with `scripts/00_data_generation/00_upstream_pipelines/03a_reference_tree_flavodoxin.sh`. The main commands
+are below; the full script also holds the eggNOG annotation and the paths.
+
+```{bash tree-build}
+#| eval: false
+# 1. Candidates: the flavodoxin Pfam domain (PF00258) over every EukProt v01 proteome
+for proteome in ${EUKPROT}/E*; do
+    hmmsearch -E 1e-10 --tblout ${OUT}/eukprot_hmm_search/$(basename ${proteome} .fasta).txt \
+        ${OUT}/PF00258.hmm ${proteome}
+done
+# all non-metazoan hits + 20 random metazoan ones, >= 100 aa
+Rscript ${HELPERS}/eukprot_hmm_hits.R --hits ${OUT}/eukprot_all_hits.txt \
+    --out ${OUT}/Flavodoxin_eukprotv01_aa.fasta --metazoa 20
+seqkit seq -m 100 ${OUT}/Flavodoxin_eukprotv01_aa.fasta > ${OUT}/Flavodoxin_eukprotv01_100aamin.fasta
+
+# 2. Literature sequences: diatom flavodoxins of Graff et al. 2022 and the P. calceolata ones
+seqkit grep -f ${OUT}/adding_pelagomonas_seqs.tsv Pelagomonas_calceolata.fna.gz |
+    seqkit translate > ${OUT}/pelago_flavo.fasta
+
+# 3. Preliminary tree (MAFFT -> trimAl -gt 0.3 -> FastTree), inspected in iTOL with the eggNOG annotation;
+#    the true flavodoxins were listed by hand in secondsel_w_eggnog_annot.tsv
+seqkit grep -f ${OUT}/secondsel_w_eggnog_annot.tsv ${OUT}/Flavodoxin_eukprotv01_100aamin.fasta > ${OUT}/flavodoxin_selected.fasta
+python3 ${HELPERS}/align_trim_fasttree.py \
+    -i ${OUT}/flavodoxin_selected.fasta ${OUT}/flavodoxins_graff_elife_2022.fasta ${OUT}/pelago_flavo.fasta \
+    -o ${OUT}/preliminar_results_v2 -n subseteuk_wadditional-seqs-biblio
+
+# 4. Final tree: IQ-TREE (ModelFinder, 100 standard bootstraps)
+iqtree -s ${OUT}/preliminar_results_v2/subseteuk_wadditional-seqs-biblio_trimed.fasta -st AA \
+    -pre ${OUT}/tree/Flavodoxin_iqtree -b 100 -seed $(date +%s) -mem 10GB -nt 20 -wbtl
+
+# 5. Tree + trimmed alignment become the placement reference ("|" is not allowed in leaf names)
+cp ${OUT}/tree/Flavodoxin_iqtree.treefile ${REFS}/Flavodoxin_iqtree.treefile
+sed '/^>/ s/|/_/g' ${ALIGNMENT} > ${REFS}/Flavodoxin_msa.fasta
+# + a taxonomy file (reference name -> EukProt lineage): 04_reference_taxonomies.sh
+```
+
+The tree cannot be rebuilt exactly. The selection of step 3 was made by hand, the metazoan subsample had no
+seed, and IQ-TREE was seeded with the date. Each of these choices shapes the clades used later.
+
+```{r tree-read}
+ref_tree <- ape::read.tree(p('placement', 'phyloplace_references', 'nonhk_genes', 'Flavodoxin_iqtree.treefile'))
+ref_taxonomy <- tip_taxonomy(ref_tree)
+
+count(ref_taxonomy, group, name = 'reference sequences') %>%
+    mutate(share = scales::percent(`reference sequences` / sum(`reference sequences`), 1))
+```
+
+```{r tree-plot}
+#| fig-width: 7
+#| fig-height: 8
+ggtree(ref_tree, size = 0.25, color = 'grey40') %<+% select(ref_taxonomy, label, group) +
+    geom_tippoint(aes(color = group), size = 1) +
+    scale_color_manual(values = group_colors, name = 'Taxonomy') +
+    theme(legend.position = 'inside', legend.position.inside = c(0.15, 0.85)) +
+    guides(color = guide_legend(override.aes = list(size = 3)))
+```
+
+```{r tree-numbers}
+#| echo: false
+n_tips <- length(ref_tree$tip.label)
+n_diatoms <- sum(ref_taxonomy$group == 'Diatomeae')
+```
+
+The tree has `r n_tips` reference sequences. `r n_diatoms` of them (`r scales::percent(n_diatoms / n_tips)`)
+are diatoms, because the Graff et al. sequences were added on top of EukProt. A placement can only be as
+precise as the reference allows: lineages with many references (diatoms) are resolved finely, while lineages
+with only a few (Rhizaria, Haptophyta) get coarse placements.
+
+# Placing the MATOU unigenes (not run)
+
+The reads themselves are not placed. Placement runs on the **MATOU unigenes**, the genes assembled from the
+Tara metatranscriptomes. Each unigene has an abundance in every sample, both in the metatranscriptomes
+(metaT) and in the metagenomes (metaG). Three upstream steps do the work:
+
+```{bash placement}
+#| eval: false
+# 06: HMM of the reference alignment + phyloplace sample sheet
+hmmbuild -n Flavodoxin Flavodoxin.hmm Flavodoxin_msa.fasta
+
+# 07: nf-core/phyloplace. hmmsearch of the HMM against the six-frame MATOU translations -> hmmalign to the
+#     reference alignment -> EPA-ng on the reference tree (model LG+R8). Every unigene is placed once.
+nextflow run nf-core/phyloplace --phylosearch_input nonhk_genes.csv \
+    --search_fasta matou_alltranslations_filt10aa.faa -profile singularity --outdir data/raw/placement
+
+# 09: one jplace per sample, with the abundance of each unigene in that sample as its "multiplicity"
+#     (gappa edit filter --keep-names + gappa edit multiplicity), three versions:
+#     metaT (normalised), metaT raw read counts, metaG (normalised)
+Rscript scripts/00_data_generation/00_upstream_pipelines/09_jplace_multiplicities.R Flavodoxin
+```
+
+EPA-ng does not give each unigene a single branch. It returns several candidate branches, each with a
+**likelihood weight ratio (LWR)**, and the LWRs of a unigene sum to 1. A unigene with LWR 0.95 on one branch
+sits there with confidence. A unigene spread over many branches with low LWRs could belong to any of them.
+The **multiplicity** is how much a placement weighs. Step 09 sets it to the unigene's abundance in the
+sample, so a jplace can be read as "where on the tree the Flavodoxin expression of this sample falls".
+
+Here is one sample: the low-iron sample with the most Flavodoxin reads. Each bubble is a branch, and it
+gathers the best placement of every unigene on that branch. The size is the read count and the colour is the
+mean LWR.
+
+```{r one-sample}
+#| fig-width: 8
+#| fig-height: 9
+example_sample <- '128SUR1GGMM14'
+example <- read_placements(p('placement', 'epang_multiplicities_metaT_rawcounts', 'Flavodoxin',
+                             str_c(example_sample, 'filter.jplace.gz')))
+
+edge_summary <- example$pq %>%
+    filter(best) %>%
+    distinct(pquery, .keep_all = TRUE) %>%
+    group_by(edge_num) %>%
+    summarize(lwr = weighted.mean(lwr, multiplicity), reads = sum(multiplicity), unigenes = n())
+
+# jplace tip labels carry the edge number (_E<n>); remove it to join the taxonomy
+example_tree <- ggtree(example$tree, size = 0.2, color = 'grey60')
+edge_pos <- example_tree$data %>%
+    mutate(edge_num = as.integer(str_extract(label, '(?<=_E)\\d+$')),
+           x_mid = x - branch.length / 2,
+           tip = str_remove(label, '_E\\d+$')) %>%
+    filter(!is.na(edge_num), !is.na(x_mid))
+tips <- edge_pos %>% filter(isTip) %>% left_join(select(ref_taxonomy, tip = label, group), by = 'tip')
+
+example_tree +
+    # taxonomy of the tips as fill, so the colour scale stays free for the LWR
+    geom_point(data = tips, aes(x = max(x) * 1.02, y = y, fill = group), shape = 22, size = 0.9, stroke = 0,
+               inherit.aes = FALSE) +
+    scale_fill_manual(values = group_colors, name = 'Taxonomy') +
+    geom_point(data = left_join(edge_summary, edge_pos, by = 'edge_num') %>% arrange(reads),
+               aes(x = x_mid, y = y, size = reads, color = lwr), alpha = 0.85, inherit.aes = FALSE) +
+    scale_color_gradient(low = '#c6dbef', high = '#08306b', limits = c(0, 1), name = 'LWR') +
+    scale_size(range = c(0.3, 7), name = 'Reads') +
+    ggtitle(str_glue('Flavodoxin placements in {example_sample} (low iron)'))
+```
+
+```{r one-sample-numbers}
+#| echo: false
+example_top <- edge_summary %>% arrange(-reads) %>% mutate(share = reads / sum(reads))
+```
+
+In this sample, `r scales::comma(sum(edge_summary$unigenes))` unigenes and
+`r scales::comma(sum(edge_summary$reads))` reads land on `r nrow(edge_summary)` branches. The busiest
+branch alone takes `r scales::percent(example_top$share[1], 1)` of the reads, and the ten busiest take
+`r scales::percent(sum(example_top$share[1:10]), 1)`.
+
+# Can we trust the placements?
+
+A placement is only useful if it is confident and lands near where it should. Fig 5 compares the
+reference trees and the placements of the 318 HK genes, with the three target genes added (Flavodoxin, SIT
+and NRT2). The tables come from `00_data_generation/fig5/01_tree_and_placement_stats.R` and `02_edpl.R`.
+
+- **Treeness**: the share of the tree length on internal branches. A high treeness means the tree has
+  clear structure rather than long isolated tips.
+- **Median LWR**: the median confidence of the best placement of each unigene.
+- **Mean EDPL** (expected distance between placement locations): how far apart the candidate branches of
+  a unigene are, relative to the tree size. A low LWR matters less when all the candidates are neighbours,
+  and EDPL measures that.
+
+```{r placement-quality}
+#| fig-width: 10
+#| fig-height: 4
+gene_stats <- read_tsv(p('intermediate', 'fig5', 'gene_stats_summary.tsv'), show_col_types = FALSE) %>%
+    left_join(read_tsv(p('intermediate', 'fig5', 'edpl_summary.tsv'), show_col_types = FALSE), by = 'houseg')
+
+stat_labels <- c(ntips = 'Number of tips', treeness = 'Treeness', median_multiplicity_per_sample = 'Median multiplicity',
+                 lwr_median = 'Median LWR', edpl_norm_mean = 'Mean EDPL (relative)')
+log_stats <- c('median_multiplicity_per_sample', 'edpl_norm_mean')
+
+quality_plot <- function(stat) {
+    hk <- filter(gene_stats, gene_group == 'housekeeping')
+    targets <- filter(gene_stats, gene_group == 'target') %>%
+        mutate(color = ifelse(houseg == 'Flavodoxin', '#e34948', 'grey35'))
+    p <- ggplot(hk, aes(x = 1, y = .data[[stat]])) +
+        geom_violin(fill = 'grey95', color = 'grey60', linewidth = 0.3) +
+        geom_point(position = position_jitter(width = 0.12, height = 0, seed = 1), size = 0.4, alpha = 0.5, color = 'grey50') +
+        geom_point(data = targets, aes(x = 1.55, color = I(color)), size = 2) +
+        geom_text(data = targets, aes(x = 1.62, label = houseg, color = I(color)), hjust = 0, size = 2.8) +
+        scale_x_continuous(limits = c(0.6, 2.2), breaks = NULL) +
+        labs(x = NULL, y = NULL, title = stat_labels[[stat]]) +
+        theme_minimal(base_size = 10) +
+        theme(panel.grid.minor = element_blank())
+    if (stat %in% log_stats) p + scale_y_log10() else p
+}
+wrap_plots(map(names(stat_labels), quality_plot), nrow = 1) +
+    plot_annotation(caption = 'Violins: the 318 housekeeping genes. Points on the right: the three target genes.')
+```
+
+```{r placement-numbers}
+#| echo: false
+flavo_stats <- filter(gene_stats, houseg == 'Flavodoxin')
+hk_stats <- filter(gene_stats, gene_group == 'housekeeping')
+share_below <- function(stat) mean(hk_stats[[stat]] < flavo_stats[[stat]], na.rm = TRUE)
+```
+
+The Flavodoxin placements are as reliable as those of a typical HK gene, and more precise than most:
+
+- **Treeness** `r sprintf('%.2f', flavo_stats$treeness)` is higher than in every HK tree
+  (`r scales::percent(share_below('treeness'))` of them are below it).
+- **Median LWR** `r sprintf('%.2f', flavo_stats$lwr_median)`, close to the HK median
+  (`r sprintf('%.2f', median(hk_stats$lwr_median))`). About half of the unigenes
+  (`r scales::percent(flavo_stats$frac_lwr_gt0.9, 1)`) are placed with LWR > 0.9.
+- **Mean EDPL** `r sprintf('%.3f', flavo_stats$edpl_norm_mean)`, lower than in
+  `r scales::percent(1 - share_below('edpl_norm_mean'))` of the HK genes. When a unigene is uncertain, its
+  candidate branches are still close together, so it stays inside the same clade.
+
+The placement step is therefore not what limits the analysis. A clade-level result (section 7) is not an
+artefact of unigenes jumping between distant parts of the tree. Single-branch results are less safe, since
+half of the unigenes have LWR < 0.9.
+
+```{r lwr-distribution}
+#| fig-width: 7
+#| fig-height: 3.5
+lwr_dist <- read_tsv(p('intermediate', 'fig5', 'lwr_distribution_recalc.tsv.gz'), show_col_types = FALSE)
+hk_band <- lwr_dist %>%
+    filter(houseg %in% hk_stats$houseg) %>%
+    group_by(bin_start) %>%
+    summarize(q25 = quantile(weighted_frac, 0.25), median = median(weighted_frac), q75 = quantile(weighted_frac, 0.75))
+
+ggplot(hk_band, aes(x = bin_start + 0.025)) +
+    geom_ribbon(aes(ymin = q25, ymax = q75), fill = 'grey85') +
+    geom_line(aes(y = median), color = 'grey40') +
+    geom_line(data = filter(lwr_dist, houseg == 'Flavodoxin'), aes(y = weighted_frac), color = '#e34948', linewidth = 0.8) +
+    labs(x = 'LWR of the best placement', y = 'Share of the placed mass',
+         subtitle = 'Flavodoxin (red) vs the HK genes (median and IQR, grey)') +
+    theme_minimal()
+```
+
+# Samples and iron
+
+The samples are every MATOU metatranscriptome with Flavodoxin placements, including the polar Tara samples.
+The polar ones have no PANGAEA link in MATOU, so `00_data_generation/fig2/02_flavodoxin_sample_iron.R`
+parses their station, depth and size fraction from the sample code. Iron is the Darwin model value at 5 m,
+split at 0.5 nmol/L as in Fig 2 (left).
+
+```{r samples}
+samples_iron <- read_tsv(file.path(fig2_dir, 'flavodoxin_samples_iron.tsv'), show_col_types = FALSE)
+samples_iron %>%
+    mutate(polar = ifelse(is.na(sample_id_pangaea), 'polar (added)', 'non-polar')) %>%
+    count(polar, ironcat) %>%
+    pivot_wider(names_from = ironcat, values_from = n)
+```
+
+Iron is a model value, one per station, at 5 m. Every size fraction and depth of a station gets the same
+category, so the samples are not independent. The Wilcoxon p-values below treat them as if they were, which
+makes them optimistic.
+
+# The metaT/HK ratio
+
+## Why normalise, and by what?
+
+The Flavodoxin metaT of a lineage can rise because the lineage **expresses more Flavodoxin per cell**, or
+simply because there are **more cells of that lineage** in the sample. Only the first one is regulation. The
+paper removes the second with the HK genes, in the same way as the fastEmu denominator of the species
+models, but here **per lineage**:
+
+$$\text{ratio}(q, s) = \frac{\text{metaT}(q, s)}{\text{GM}_g\left[\text{HK metaT}(g, s, T)\right]}$$
+
+- $q$ is a Flavodoxin unigene and $s$ a sample.
+- $T$ is the lineage of $q$. Every Flavodoxin unigene and every HK unigene gets a taxonomic path with
+  `gappa examine assign`, from where it is placed on its own tree. The Flavodoxin and HK trees have
+  different topologies, so they are linked through the taxonomy.
+- The denominator is the geometric mean, over the HK genes, of the summed metaT of the HK unigenes assigned
+  within $T$.
+- The denominator is **reliable** when at least 20 HK genes are expressed in $T$ and at least half of the HK
+  genes able to detect $T$ are. If it is not reliable at the deepest level, the ratio climbs to the parent
+  taxon, up to Eukaryota.
+
+The ratio jplaces are the per-sample jplaces with the ratios as multiplicities. They are made with the
+same script as SIT and NRT2 in Fig 7:
+
+```{bash ratios}
+#| eval: !expr params$run_ratios
+# ~10 min with 16 cores. Writes data/intermediate/supplementary/S5/Flavodoxin_hk_normalisation/ and
+# Flavodoxin_hkratio_jplace/
+bash scripts/00_data_generation/supplementary/S5/01_flavodoxin_hk_ratios.sh 16
+```
+
+## A worked example
+
+```{r ratios-load}
+hk_file <- first_existing(file.path(s5_dir, 'Flavodoxin_hk_normalisation', 'pergene_hkratios.tsv.gz'),
+                          p('placement', 'Flavodoxin_hk_normalisation', 'pergene_hkratios.tsv.gz'))
+hkratios <- read_tsv(hk_file, show_col_types = FALSE) %>%
+    mutate(taxon = word(taxopath, -1, sep = ';'),
+           denominator = word(denominator_taxon, -1, sep = ';'),
+           levels_up = query_depth - denominator_depth)
+```
+
+These are the five most expressed Flavodoxin unigenes of the example sample:
+
+```{r ratios-example}
+hkratios %>%
+    filter(sample == example_sample) %>%
+    slice_max(metaT, n = 5) %>%
+    transmute(unigene = str_remove(name, 'MATOU-v1.5.'), taxon, denominator, levels_up,
+              hk_genes_expressed = n_expr, metaT = signif(metaT, 3), hk_denominator = signif(gm_hk, 3),
+              ratio = signif(ratio, 3)) %>%
+    knitr::kable()
+```
+
+Each unigene is divided by the HK expression of its own lineage. When the lineage is too thin for a
+reliable denominator (`levels_up` > 0), the ratio uses a broader one. The table below shows how often that
+happens over all samples, weighted by metaT:
+
+```{r ratios-depth}
+#| fig-width: 8
+#| fig-height: 3.5
+depth_summary <- hkratios %>%
+    mutate(assigned_to = case_when(query_depth == 1 ~ 'Eukaryota only (unresolved)',
+                                   levels_up == 0 ~ 'own lineage',
+                                   TRUE ~ 'broader lineage (fallback)')) %>%
+    count(assigned_to, wt = metaT, name = 'metaT') %>%
+    mutate(share = metaT / sum(metaT))
+depth_summary %>% mutate(share = scales::percent(share, 0.1)) %>% select(-metaT)
+
+hkratios %>%
+    count(denominator, wt = metaT, name = 'metaT') %>%
+    mutate(share = metaT / sum(metaT)) %>%
+    slice_max(share, n = 15) %>%
+    ggplot(aes(share, fct_reorder(denominator, share))) +
+    geom_col(fill = 'grey60') +
+    scale_x_continuous(labels = scales::percent) +
+    labs(x = 'Share of the Flavodoxin metaT', y = NULL, title = 'Taxon of the HK denominator (top 15)') +
+    theme_minimal()
+```
+
+```{r ratios-numbers}
+#| echo: false
+share_of <- function(x) scales::percent(depth_summary$share[depth_summary$assigned_to == x], 1)
+```
+
+Most of the Flavodoxin metaT gets a denominator from its own lineage, often at the genus level
+(*Phaeocystis*, *Chaetoceros*, *Pelagomonas*). Two situations weaken the ratio:
+
+- `r share_of('Eukaryota only (unresolved)')` of the metaT comes from unigenes assigned only to Eukaryota
+  (deep or ambiguous placements). They are divided by the HK expression of **the whole community**, so for
+  them the ratio is a share of the community, not a per-cell expression.
+- `r share_of('broader lineage (fallback)')` falls back to a broader lineage, because its own lineage has
+  too few HK genes detected in that sample.
+
+Supp. Fig S5 B (section 9) tests directly whether the denominator follows abundance.
+
+# The Graff et al. 2023 clades (Fig 2, right)
+
+## On the tree
+
+The tree reference sequences were labelled with the clades of Graff et al. 2023
+(`data/raw/gene_data/graff2023_flavodoxin_clades.tsv`). Everything outside them is "basal", the rest of the
+tree. The dots are the *P. calceolata* flavodoxins of Fig 2 (left).
+
+```{r graff-tree}
+#| fig-width: 8
+#| fig-height: 9
+graff_tree <- plot_tree(flavodoxin, text_size = 8)
+branch_colors <- setNames(rep('grey30', length(group_colors) + 1), c(names(group_colors), 'mixed'))
+graff_colors <- clade_palette(read_tip_clades(flavodoxin)$clade, flavodoxin)
+genes_on_tree <- graff_tree$data %>%
+    filter(isTip) %>%
+    mutate(gene = str_extract(label, 'CAH\\d+')) %>%
+    inner_join(highlight, by = 'gene')
+
+graff_tree <- graff_tree +
+    geom_point(data = genes_on_tree, aes(x = x, y = y, fill = I(color)), inherit.aes = FALSE,
+               shape = 21, size = 2.6, stroke = 0.3, color = 'white') +
+    scale_color_manual(values = c(branch_colors, graff_colors), guide = 'none') +
+    guides(color = 'none')
+graff_tree
+```
+
+```{r graff-composition}
+clade_composition(flavodoxin) %>%
+    enframe('clade', 'main groups') %>%
+    left_join(tibble(label = ape::read.tree(flavodoxin$tree)$tip.label) %>%
+                  left_join(read_tip_clades(flavodoxin), by = 'label') %>%
+                  count(clade = replace_na(clade, 'basal'), name = 'reference sequences'), by = 'clade') %>%
+    mutate(clade = graff_labels[clade]) %>%
+    knitr::kable()
+```
+
+## Summing the ratios per clade
+
+`gappa edit extract` splits each per-sample ratio jplace into one jplace per clade. A unigene placed inside
+a clade goes there, one outside every clade goes to "basal", and one whose candidate branches span several
+clades goes to "uncertain" and is dropped. The multiplicities are then summed. This is
+`00_data_generation/supplementary/S5/02_graff2023_clade_sums.R`:
+
+```{r clade-sums}
+#| eval: !expr params$run_clades
+# ~30 min; also makes the metaT and metaG clade sums used in section 9
+source('R/load.R')
+hkratio_dir <- first_existing(file.path(s5_dir, 'Flavodoxin_hkratio_jplace'),
+                              p('placement', 'Flavodoxin_hkratios_jplace', 'Flavodoxin'))
+work_dir <- tempfile('graff2023')
+gappa_clade_multiplicities(jplaces = list.files(hkratio_dir, pattern = '\\.jplace\\.gz$', full.names = TRUE),
+                           clade_file = p('gene_data', 'graff2023_flavodoxin_clades.tsv'),
+                           jplace_dir = file.path(work_dir, 'jplace'),
+                           mult_dir = file.path(work_dir, 'multiplicities'))
+sum_clade_multiplicities(file.path(work_dir, 'multiplicities')) %>%
+    inner_join(distinct(samples_iron, sample, iron_darwin_5m), by = 'sample') %>%
+    write_tsv(file.path(s5_dir, 'graff2023_hkratio_counts.tsv'))
+```
+
+## The iron response
+
+```{r graff-violins}
+#| fig-width: 8
+#| fig-height: 6.5
+facet_titles <- c(clade1_dielcycle = 'Clade 1 (diel cycle)\nDiatomeae',
+                  clade2_ironlimiting = 'Clade 2 (iron limiting)\nStramenopiles,\nAlveolata',
+                  greenalgae_dinos = 'Green algae +\ndinoflagellates',
+                  basal = 'Basal')
+plot_violins(flavodoxin, text_size = 9, point_size = 0.3) +
+    facet_wrap(~clade, nrow = 2, scales = 'free_y', labeller = as_labeller(facet_titles)) +
+    theme(panel.grid.major.x = element_blank())
+```
+
+Each point is a sample, with the summed metaT/HK ratio of the clade. The label gives the Wilcoxon
+p-value and the fold change of the medians, **high/low** iron and signed: -4× means four times lower with
+high iron.
+
+```{r graff-stats}
+graff_counts <- read_tsv(flavodoxin$counts, show_col_types = FALSE) %>%
+    mutate(envcat = factor(ifelse(iron_darwin_5m >= iron$threshold, 'high', 'low'), levels = c('low', 'high')))
+
+graff_stats <- graff_counts %>%
+    filter(!is.na(envcat)) %>%
+    group_by(clade) %>%
+    summarize(samples_low = sum(envcat == 'low'), samples_high = sum(envcat == 'high'),
+              median_low = median(count[envcat == 'low']), median_high = median(count[envcat == 'high']),
+              p = wilcox.test(count ~ envcat)$p.value) %>%
+    mutate(fc_high_low = signed_fc(median_high / median_low))
+graff_stats %>% mutate(clade = graff_labels[clade], across(c(median_low, median_high), ~signif(.x, 3)),
+                       p = signif(p, 2)) %>%
+    knitr::kable()
+```
+
+```{r graff-numbers}
+#| echo: false
+gs <- function(clade, col) graff_stats[[col]][graff_stats$clade == clade]
+```
+
+- **Clade 2 (iron limiting)** is the strongest response: its ratio is
+  `r str_remove(gs('clade2_ironlimiting', 'fc_high_low'), '-')` lower with high iron
+  (p = `r sprintf('%.1e', gs('clade2_ironlimiting', 'p'))`). This is the clade Graff et al. linked to iron.
+- **Clade 1 (diel cycle)** does not change (p = `r sprintf('%.2f', gs('clade1_dielcycle', 'p'))`). This also
+  agrees with Graff et al.: its regulation is diel, not iron.
+- **Green algae + dinoflagellates** and the **rest of the tree** are also lower with high iron
+  (`r gs('greenalgae_dinos', 'fc_high_low')` and `r gs('basal', 'fc_high_low')`), but less so than clade 2.
+
+The *P. calceolata* flavodoxins fall in different clades of the same tree. This is the link with Fig 2
+(left): a species-level model sees each of its own flavodoxins respond differently, and the tree shows that
+these copies belong to clades with different behaviours across the community.
+
+# Clades found by the data: placement factorization
+
+The Graff clades come from the literature. `gappa analyze placement-factorization` asks the same question
+the other way round. Over the whole tree, it looks for the branch whose split of the placed mass (the ratio
+inside the split against outside it, a "balance") best separates low- from high-iron samples. It then
+removes that split and looks for the next one. Each split is a **factor**.
+
+Ratio jplaces sum to very different totals than read counts, so the pseudo-count that gappa adds to every
+branch is scaled to keep the same weight it would have on read counts (`factorization_pseudocount()` in
+`R/gappa.R`). The command is `00_data_generation/fig2/04_flavodoxin_ratio_factorization.R`:
+
+```{r factorization}
+#| eval: !expr params$run_clades
+# ~30 min with 8 threads
+samples <- samples_iron %>% filter(!is.na(ironcat)) %>% distinct(`Sample Code`, .keep_all = TRUE)
+ratio_placement_factorization(samples, catcol = 'ironcat',
+                              ratio_dir = first_existing(file.path(s5_dir, 'Flavodoxin_hkratio_jplace'),
+                                                         p('placement', 'Flavodoxin_hkratios_jplace', 'Flavodoxin')),
+                              metat_dir = p('placement', 'epang_multiplicities_metaT_rawcounts', 'Flavodoxin'),
+                              out_dir = factorization_dir, prefix = 'flavo-categorical-')
+```
+
+```{r factorization-read}
+read_tsv(file.path(factorization_dir, 'pseudocount.txt'), col_names = c('quantity', 'value'), show_col_types = FALSE)
+
+factor_taxa <- read_tsv(file.path(factorization_dir, 'flavo-categorical-factor_taxa.csv'), show_col_types = FALSE)
+glm_coefs <- read_tsv(file.path(factorization_dir, 'flavo-categorical-factor_glm_coefficients.csv'), show_col_types = FALSE)
+
+# Reference sequences (tips only: factor_taxa also lists internal nodes) on the clade side (away from
+# the root) of each factor, by Graff clade
+tree_tips <- ape::read.tree(flavodoxin$tree)$tip.label
+factor_vs_graff <- factor_taxa %>%
+    filter(RootSide == 0, Taxon %in% tree_tips) %>%
+    left_join(read_tip_clades(flavodoxin), by = c(Taxon = 'label')) %>%
+    mutate(clade = replace_na(clade_short[clade], 'outside Graff clades')) %>%
+    count(Factor, clade) %>%
+    pivot_wider(names_from = clade, values_from = n, values_fill = 0) %>%
+    left_join(select(glm_coefs, Factor, iron_coefficient = 3), by = 'Factor')
+knitr::kable(factor_vs_graff)
+```
+
+Factors are nested: factor 2 lies inside factor 1, and so on. To get clades that do not overlap, each
+reference sequence goes to the highest-numbered factor that contains it (`factorization_clades()` in
+`R/gappa.R`). These **factorization clades** (clade_1 to clade_5, plus basal) are the ones used in Fig 7 and
+in Supp. S5 B. They are not the Graff clades:
+
+```{r factorization-clades}
+factor_clades_file <- tempfile(fileext = '.tsv')
+factorization_clades(file.path(factorization_dir, 'flavo-categorical-factor_taxa.csv'), factor_clades_file)
+factor_clades <- tibble(label = tree_tips) %>%
+    left_join(read_tsv(factor_clades_file, col_names = c('label', 'factor_clade'), show_col_types = FALSE), by = 'label') %>%
+    left_join(read_tip_clades(flavodoxin), by = 'label') %>%
+    mutate(factor_clade = replace_na(factor_clade, 'basal'), graff = replace_na(clade, 'basal'))
+factor_clades %>%
+    count(factor_clade, graff = graff_labels[graff]) %>%
+    pivot_wider(names_from = graff, values_from = n, values_fill = 0) %>%
+    knitr::kable()
+```
+
+```{r factorization-tree}
+#| fig-width: 8
+#| fig-height: 9
+n_factors <- 3
+factor_colors <- c('#8a6f4d', '#4d7f8a', '#b0605a')
+tree_xmax <- max(graff_tree$data$x)
+factor_boxes <- factor_taxa %>%
+    filter(Factor <= n_factors, RootSide == 0) %>%
+    inner_join(filter(graff_tree$data, isTip), by = c(Taxon = 'label')) %>%
+    group_by(Factor) %>%
+    summarize(ymin = min(y) - 0.5, ymax = max(y) + 0.5) %>%
+    mutate(xmin = tree_xmax * ifelse(Factor == 1, 1.012, 1.018),
+           xmax = tree_xmax * ifelse(Factor == 1, 1.068, 1.062),
+           label = ifelse(Factor == 1, 'Factor 1', str_c('F', Factor)),
+           color = factor_colors[Factor])
+
+graff_tree +
+    geom_rect(data = factor_boxes, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax),
+              inherit.aes = FALSE, fill = NA, color = factor_boxes$color, linewidth = 0.5) +
+    geom_label(data = factor_boxes, aes(x = xmin, y = ymax, label = label), inherit.aes = FALSE,
+               hjust = 1, vjust = 1, size = 2.6, fontface = 'bold', color = factor_boxes$color, fill = 'white')
+```
+
+```{r factorization-numbers}
+#| echo: false
+f1 <- filter(factor_vs_graff, Factor == 1)
+n_clade2 <- sum(read_tip_clades(flavodoxin)$clade == 'clade2_ironlimiting')
+n_f3 <- sum(factor_clades$factor_clade == 'clade_3')
+```
+
+**Factor 1** is the first split found and has the largest iron coefficient
+(`r round(f1$iron_coefficient, 2)`). It contains all `r f1[['Clade 2']]` of the `r n_clade2` clade 2
+sequences, and only `r f1[['outside Graff clades']]` other ones. So the data recover the iron-limiting clade
+of Graff et al. without being told about it. Factors 2, 4 and 5 then split clade 2 into smaller groups, and
+factor 3 holds only the `r n_f3` green-algae sequences. Clade 1 (diel cycle) and most of the green algae +
+dinoflagellates clade stay in the factorization's **basal** part. As far as iron is concerned, nothing
+separates them from the rest of the tree. Small factors are where the factorization is most likely to fit
+noise.
+
+The coefficients rank how strongly each split separates the two iron categories. Their sign depends on
+gappa's coding of the categories and on which side of the split is the numerator, so the direction is read
+from the violins, not from this table.
+
+# Which results can we believe?
+
+Three things could create a clade-level "iron response" that is not regulation:
+
+1. a placement error moving unigenes between clades (section 4: unlikely at the clade level);
+2. an **abundance** change of the lineages of the clade that the HK denominator does not remove;
+3. a **biased reference** for abundance.
+
+Supp. Fig S5 tests 2 and 3 against the metagenome (metaG). The metagenome measures gene copies, roughly
+cells, so a metaT/metaG ratio is an independent "expression per copy". It has its own weaknesses: many
+expressed unigenes have no metaG in the paired sample, and dinoflagellates are under-represented in the
+MATOU metaG (Supp. S7).
+
+## Do the normalisations agree? (Supp. S5 A)
+
+For each Graff clade, the log2 fold change of the medians, **low/high** iron (note the reversed sign
+compared with the violins: here > 0 means higher at low iron). It is computed with five measures:
+
+- **metaT**: raw expression, which mixes regulation and abundance;
+- **metaG**: abundance only;
+- **metaT/metaG ratio**: only the samples with a paired metagenome;
+- **metaT/HK ratio, same samples and metaG genes**: the HK ratio restricted to exactly what the metaG ratio
+  can see, for a fair comparison;
+- **metaT/HK ratio, all samples and genes**: what Fig 2 uses.
+
+```{r s5a}
+#| fig-width: 11
+#| fig-height: 3.8
+catlevels <- c('low_iron', 'high_iron')
+load_counts <- function(file) {
+    read_tsv(file, show_col_types = FALSE) %>%
+        mutate(envcat = case_when(.data[[iron$column]] < iron$threshold ~ catlevels[1],
+                                  .data[[iron$column]] >= iron$threshold ~ catlevels[2]),
+               envcat = factor(envcat, levels = catlevels))
+}
+clade_metaT <- load_counts(file.path(s5_dir, 'graff2023_metaT_counts.tsv'))
+clade_metaG <- load_counts(file.path(s5_dir, 'graff2023_metaG_counts.tsv'))
+clade_metagratio <- load_counts(file.path(fig2_dir, 'flavodoxin_graff2023_clade_ratios.tsv'))
+clade_hkratio <- load_counts(file.path(s5_dir, 'graff2023_hkratio_counts.tsv'))
+clade_hkratio_shared <- filter(clade_hkratio, sample %in% clade_metagratio$sample)
+
+# HK ratio summed over the unigenes with metaG only (same unigenes and samples as the metaT/metaG ratio)
+pergene_metag <- read_tsv(file.path(fig2_dir, 'flavodoxin_metaT_metaG_pergene_counts.tsv.gz'), show_col_types = FALSE) %>%
+    mutate(has_metag = is.finite(count_metat / count_metag))
+clade_hkratio_metaggenes <- read_tsv(file.path(s5_dir, 'graff2023_hkratio_pergene.tsv.gz'), show_col_types = FALSE) %>%
+    semi_join(pergene_metag %>% filter(has_metag) %>% transmute(sample = str_remove(sample, 'filter$'), geneid),
+              by = c('sample', 'geneid')) %>%
+    group_by(sample, clade) %>%
+    summarize(count_mg = sum(count), .groups = 'drop') %>%
+    right_join(clade_hkratio_shared, by = c('sample', 'clade')) %>%
+    mutate(count = replace_na(count_mg, 0)) %>%
+    select(-count_mg)
+
+compare_categories <- function(counts) {
+    counts %>%
+        filter(!is.na(envcat)) %>%
+        group_by(clade) %>%
+        summarize(fc = median(count[envcat == catlevels[1]]) / median(count[envcat == catlevels[2]]),
+                  p = wilcox.test(count ~ envcat)$p.value, n = n(), .groups = 'drop') %>%
+        mutate(p.adj = p.adjust(p, method = 'holm'))
+}
+
+fc_stats <- list(`metaT` = clade_metaT,
+                 `metaG` = clade_metaG,
+                 `metaT/metaG ratio` = clade_metagratio,
+                 `metaT/HK ratio: same samples, metaG genes` = clade_hkratio_metaggenes,
+                 `metaT/HK ratio: all samples, all genes` = clade_hkratio) %>%
+    map(compare_categories) %>%
+    bind_rows(.id = 'data') %>%
+    mutate(data = fct_rev(fct_inorder(data)),
+           clade = factor(clade, levels = names(graff_labels)),
+           log2fc = log2(fc))
+
+fc_stats %>%
+    mutate(signif = p.adj < 0.05) %>%
+    ggplot(aes(log2fc, data)) +
+    geom_vline(xintercept = 0, color = 'grey60') +
+    geom_segment(aes(x = 0, xend = log2fc, yend = data), color = 'grey70') +
+    geom_point(aes(shape = signif), size = 2.5, color = '#2a78d6') +
+    scale_shape_manual(values = c(`FALSE` = 1, `TRUE` = 16), labels = c(`FALSE` = 'No', `TRUE` = 'Yes'),
+                       name = 'Wilcoxon p.adj < 0.05') +
+    facet_wrap(~clade, nrow = 1, labeller = as_labeller(\(x) str_wrap(graff_labels[x], 16))) +
+    labs(x = 'log2 fold change low/high iron (> 0: higher at low iron)', y = NULL) +
+    theme_phylofactorization() +
+    theme(legend.position = 'bottom')
+```
+
+```{r s5a-table}
+fc_stats %>%
+    select(clade, data, log2fc, p.adj) %>%
+    mutate(log2fc = round(log2fc, 2), p.adj = signif(p.adj, 2)) %>%
+    pivot_wider(names_from = clade, values_from = c(log2fc, p.adj), names_vary = 'slowest') %>%
+    knitr::kable()
+```
+
+```{r s5a-numbers}
+#| echo: false
+fc <- function(clade, data) sprintf('%.2f', fc_stats$log2fc[fc_stats$clade == clade & fc_stats$data == data])
+```
+
+Read clade by clade:
+
+- **Clade 2 (iron limiting): robust.** Every measure of expression is higher at low iron: metaT/metaG
+  `r fc('clade2_ironlimiting', 'metaT/metaG ratio')`, metaT/HK on the same samples
+  `r fc('clade2_ironlimiting', 'metaT/HK ratio: same samples, metaG genes')`, metaT/HK on all samples
+  `r fc('clade2_ironlimiting', 'metaT/HK ratio: all samples, all genes')` (log2). Its metaG rises much less
+  (`r fc('clade2_ironlimiting', 'metaG')`), so abundance explains only a small part of the metaT increase
+  (`r fc('clade2_ironlimiting', 'metaT')`). Both normalisations point to regulation by iron.
+- **Clade 1 (diel cycle): robust null.** No measure shows a significant change. On the samples with a
+  paired metagenome, both ratios lean towards *higher* at high iron
+  (`r fc('clade1_dielcycle', 'metaT/metaG ratio')` and
+  `r fc('clade1_dielcycle', 'metaT/HK ratio: same samples, metaG genes')`), but not significantly, and the
+  trend disappears with all samples. There is no sign of an iron-limitation response.
+- **Green algae + dinoflagellates: direction yes, size no.** This clade is the one where **metaG itself**
+  changes most (`r fc('greenalgae_dinos', 'metaG')`): these lineages are more abundant in low-iron samples.
+  The ratios all stay positive, but their size depends on the measure: from
+  `r fc('greenalgae_dinos', 'metaT/HK ratio: all samples, all genes')` (HK, all samples) to
+  `r fc('greenalgae_dinos', 'metaT/metaG ratio')` (metaG ratio). The metaG ratio is likely inflated,
+  because dinoflagellates are under-represented in the MATOU metagenome (about 7-fold, Supp. S7). With
+  fewer metaG copies, every dinoflagellate unigene gets a larger ratio. The HK ratio restricted to the same
+  samples and genes sits in between. So more Flavodoxin expression at low iron is plausible, but its size is
+  not settled.
+- **Rest of the tree (basal): weak.** A small positive change in metaT, metaG and the HK ratio, which is
+  not significant with the metaG ratio. It pools unrelated lineages, so it is a summary and not a biological
+  unit.
+
+## Does the HK denominator follow abundance? (Supp. S5 B)
+
+The HK ratio removes abundance only if its denominator follows abundance in each clade. For each clade of
+the **placement factorization** (the clades from section 8, as in Fig 7 for SIT and NRT2), and each sample
+with a paired metagenome:
+
+- **x**: the summed metaG of the clade's unigenes (independent abundance);
+- **y**: the clade's HK denominator. This is the geometric mean of the per-unigene HK denominators, weighted
+  by metaT (`00_data_generation/supplementary/S5/03_hk_denominator_clade_sums.R`).
+
+```{r s5b}
+#| fig-width: 10
+#| fig-height: 6
+rho_cutoff <- 0.3
+perclade <- read_tsv(file.path(s5_dir, 'hk_denominator_clade_sums.tsv.gz'), show_col_types = FALSE) %>%
+    filter(analysis == 'Flavodoxin – iron', metaG > 0)
+
+panel_stats <- perclade %>%
+    group_by(clade) %>%
+    summarize(n = n(),
+              rho = cor(hk_gm, metaG, method = 'spearman'),
+              p = cor.test(hk_gm, metaG, method = 'spearman', exact = FALSE)$p.value) %>%
+    mutate(p.adj = p.adjust(p, method = 'holm'),
+           signif = p.adj < 0.05 & rho >= rho_cutoff)
+
+# facet titles: factorization clade, its number of reference sequences and the Graff clades they belong to
+factor_clade_info <- factor_clades %>%
+    group_by(clade = factor_clade) %>%
+    summarize(reference_seqs = n(),
+              graff = str_c(unique(str_replace(clade_short[graff], 'Basal', 'rest')), collapse = ' + '))
+facet_names <- factor_clade_info %>%
+    left_join(panel_stats, by = 'clade') %>%
+    mutate(name = str_glue('{clade}: {reference_seqs} refs ({graff})\nρ = {sprintf("%.2f", rho)}, n = {n}')) %>%
+    select(clade, name) %>%
+    deframe()
+
+scatter_data <- perclade %>% left_join(select(panel_stats, clade, signif), by = 'clade')
+scatter_data %>%
+    ggplot(aes(metaG, hk_gm)) +
+    geom_point(aes(color = envcat, alpha = signif), size = 0.7) +
+    geom_smooth(method = 'lm', color = '#2a78d6', fill = '#2a78d6', alpha = 0.15, linewidth = 0.6) +
+    facet_wrap(~clade, scales = 'free', nrow = 2, labeller = as_labeller(facet_names)) +
+    scale_x_log10(breaks = scales::breaks_log(n = 4), labels = scales::label_log()) +
+    scale_y_log10(breaks = scales::breaks_log(n = 4), labels = scales::label_log()) +
+    scale_color_manual(values = c(low = '#d95f02', high = '#1b9e77'), name = 'Iron') +
+    scale_alpha_manual(values = c(`TRUE` = 0.55, `FALSE` = 0.2), guide = 'none') +
+    labs(x = 'Clade metaG (summed MATOU metaG of its unigenes)', y = 'HK denominator') +
+    theme_phylofactorization() +
+    theme(legend.position = 'bottom') +
+    guides(color = guide_legend(override.aes = list(size = 2, alpha = 1)))
+```
+
+```{r s5b-table}
+panel_stats %>% select(clade, n, rho, p.adj) %>% mutate(rho = round(rho, 2), p.adj = signif(p.adj, 2))
+```
+
+```{r s5b-numbers}
+#| echo: false
+ps <- function(clade) sprintf('%.2f', panel_stats$rho[panel_stats$clade == clade])
+weakest <- panel_stats %>% slice_min(rho, n = 1)
+rho_range <- function(clades) {
+    r <- range(panel_stats$rho[panel_stats$clade %in% clades])
+    sprintf('%.2f to %.2f', r[1], r[2])
+}
+```
+
+In every Flavodoxin clade the denominator rises with metaG: ρ ranges from
+`r sprintf('%.2f', min(panel_stats$rho))` to `r sprintf('%.2f', max(panel_stats$rho))`, and all are
+significant. How this maps to the Graff clades (section 8):
+
+- **Graff clade 2** is split into clade_1, clade_2, clade_4 and clade_5. Their ρ goes from
+  `r rho_range(c('clade_1', 'clade_2', 'clade_4', 'clade_5'))`. Where most of the iron signal lies, the HK
+  denominator tracks abundance about as well as one can expect from two noisy measures.
+- **Graff clade 1** and most of the **green algae + dinoflagellates** fall in the basal part (ρ =
+  `r ps('basal')`). This test cannot look at them separately, because they are pooled with the rest of the
+  tree.
+- The weakest clade is `r weakest$clade` (ρ = `r sprintf('%.2f', weakest$rho)`), the
+  `r n_f3` green-algae sequences of factor 3. It is the only piece of the green algae + dinoflagellates
+  clade tested on its own, and its ratio is the least protected against abundance changes.
+
+The correlation is not perfect: the HK denominator is itself metaT, and the paired metaG misses many
+unigenes. It shows that the denominator follows abundance in the same direction and on the same scale, not
+that it removes abundance exactly. This is why the size of an effect (the fold change) is less certain than
+its direction.
+
+## Summary
+
+```{r verdict}
+#| echo: false
+tribble(
+    ~`Result`, ~`Placement (sec. 4)`, ~`Normalisations agree (S5 A)`, ~`HK tracks metaG (S5 B)`, ~`Verdict`,
+    'Clade 2 (iron limiting) higher at low iron', 'confident', 'yes, all ratios; metaG change small',
+        str_c('yes (factorization clades 1, 2, 4, 5: ρ ', rho_range(c('clade_1', 'clade_2', 'clade_4', 'clade_5')), ')'), 'robust: regulation by iron',
+    'Clade 1 (diel cycle) no iron response', 'confident', 'yes, nothing significant (weak trend with the metaG-paired subsets)',
+        str_c('only pooled in basal (ρ ', ps('basal'), ')'), 'robust null',
+    'Green algae + dinos higher at low iron', 'confident', 'direction yes, size depends on the measure; metaG rises',
+        str_c('pooled in basal; its 2-sequence clade_3 is the weakest (ρ ', ps('clade_3'), ')'), 'plausible: direction only',
+    'Rest of the tree higher at low iron', 'mixed lineages', 'small; not significant with the metaG ratio',
+        str_c('yes (basal, ρ ', ps('basal'), ')'), 'not one biological response',
+    'Small factors (F2-F5) as separate units', 'few references', 'not tested', 'few samples with metaG', 'hypotheses only') %>%
+    knitr::kable()
+```
+
+# Take-home
+
+1. **The reference tree sets the resolution** (sec. 2). Placement can only be as precise as the reference
+   sequences allow, and the tree was curated by hand. Clades rich in references (diatoms) are resolved
+   finely, sparse ones are not.
+2. **Placement quality is not the bottleneck** (sec. 4). Flavodoxin placements are as confident as those of
+   the HK genes, and uncertain ones stay within a clade (low EDPL). Clade-level sums are safe, single
+   branches less so.
+3. **The HK ratio normalises per lineage** (sec. 6). This is close to an "expression per cell". It falls
+   back to broader lineages, and to the whole community for unresolved unigenes, so part of the signal is
+   only relative to the community.
+4. **Known clades and data-driven clades agree** (sec. 7-8). The iron-limiting clade 2 of Graff et al. is
+   both the strongest responder and the first factor that the placement factorization finds on its own.
+5. **Believe directions more than sizes** (sec. 9). The clade 2 response, and the absence of response in
+   clade 1, hold with every normalisation. The response of green algae + dinoflagellates depends on how
+   abundance is removed, partly because the metagenome under-represents dinoflagellates. Fold changes are
+   approximate, and the p-values are optimistic, because samples from the same station share their iron
+   value.
+
+```{r session}
+sessionInfo()
+```

@@ -101,7 +101,8 @@ is_metazoa <- function(lineage) {
 # Housekeeping gene selection --------------------------------------------------
 
 # genes in the catalogue that are functional markers, not housekeeping genes
-non_housekeeping_genes <- c('SIT', 'Flavodoxin', 'NRT2')
+# (FAD1 was placed with the HK genes but is not in the paper)
+non_housekeeping_genes <- c('SIT', 'Flavodoxin', 'NRT2', 'FAD1')
 
 is_ribosomal <- function(gene) str_detect(gene, regex('^(rp[ls]\\d|rplp|rpsa)', ignore_case = TRUE))
 is_proteasome <- function(gene) str_detect(gene, regex('^(psm[abcd]|psd\\d)', ignore_case = TRUE))

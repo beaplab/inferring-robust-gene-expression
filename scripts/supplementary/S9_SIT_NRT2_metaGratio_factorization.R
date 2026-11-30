@@ -5,8 +5,8 @@
 # Left: reference tree, branches coloured by taxonomy; the strip next to the tips shows the clades found
 # by the placement factorization of the per-unigene metaT/metaG ratios (raw metaT reads over the metaG
 # abundance of the same unigene in the paired metaG sample; 0 without metaG). Right: summed ratio per
-# clade and sample in low and high samples. Labels: Wilcoxon rank-sum p-value (unadjusted) and log2 fold
-# change of the medians (high/low; NaN when a median is 0).
+# clade and sample in low and high samples. Labels: Wilcoxon rank-sum p-value (unadjusted) and fold
+# change of the medians (high/low, signed: -4× = four times lower in high samples; NaN when a median is 0).
 #
 # Inputs (data/intermediate/supplementary/S9): SIT_iron_metagratio_factorization/,
 #   NRT2_nitrate_metagratio_factorization/ (tree, clades, ratio_df_w_metadata.tsv), made by

@@ -3,8 +3,9 @@
 #
 # For subsets of K_MAIN genes, drawn either from the expressed non-HK genes (mean TPM 1-2000) or from
 # the HK genes, fit metaG relative abundance ~ geometric mean of the metaT TPM of the subset
-# (Carradec et al. 2022 Tara samples) and compare the R² distributions with the R² of all HK genes.
-#   A: histograms of the R² of 1000 subsets of each kind; red line = adjusted R² of all HK genes
+# (Carradec et al. 2022 Tara samples) and compare the distributions of the Pearson correlation r
+# (geometric mean vs metaG) with the r of all HK genes.
+#   A: histograms of the r of 1000 subsets of each kind; red line = r of all HK genes
 #   B: example regressions (one random subset, one HK subset, all HK genes)
 #
 # Original: delving_into_florenciella src/eda/comparison_housekeeping_torandomgenes_pred_metaGab_carradec.R
@@ -59,25 +60,39 @@ allrandcompar <- bind_rows(random = atrandom, housekeeping = housekeeping, .id =
 
 write_tsv(allrandcompar, p('tables', str_c('fig4_subsets_k', K_MAIN, '.tsv')))
 
-# --- panel A: R² distributions ---------------------------------------------------------------------
-# NOTE: as in the original figure, the histograms show r2 while the axis says adjusted R² and the
-# red line is the adjusted R² of all HK genes (R² - adjusted R² = 0.004-0.006 here).
+# median r of each set and the HK - random difference
+med_random <- median(atrandom$r)
+med_hk     <- median(housekeeping$r)
+diff_med   <- med_hk - med_random
+tibble(comparison = c('random', 'housekeeping'),
+       n = c(nrow(atrandom), nrow(housekeeping)),
+       median_r = c(med_random, med_hk)) %>%
+    mutate(all_hk_r = results_allhouseg$r, median_diff_hk_minus_random = diff_med) %>%
+    print()
+
+# --- panel A: Pearson r distributions --------------------------------------------------------------
+# bar heights as drawn (stacked, 30 bins), to place the labels above each histogram
+bars <- layer_data(ggplot(allrandcompar, aes(r)) + geom_histogram(aes(fill = comparison), bins = 30))
+y_max <- max(bars$ymax)
+y_random <- max(bars$ymax[bars$x < (med_random + med_hk) / 2])
+
 plot_comparison <- allrandcompar %>%
-    ggplot(aes(r2)) +
+    ggplot(aes(r)) +
     geom_histogram(aes(fill = comparison), bins = 30, show.legend = FALSE) +
-    annotate(geom = 'text', x = if (K_MAIN == 95) 0.15 else 0.17, y = if (K_MAIN == 95) 150 else 80,
+    annotate(geom = 'text', x = med_random, y = y_random + y_max * 0.04, vjust = 0,
              label = str_wrap('Subsampling all genes', width = 10), color = col_random) +
-    annotate(geom = 'text', x = if (K_MAIN == 95) 0.22 else 0.25, y = if (K_MAIN == 95) 130 else 165,
-             label = str_wrap('Subsampling housekeeping genes', width = 20), color = col_hk) +
-    annotate(geom = 'text', x = 0.33, y = 170,
+    annotate(geom = 'text', x = med_hk - 0.03, y = y_max * 0.85, hjust = 1,
+             label = str_wrap('Subsampling housekeeping genes', width = 14), color = col_hk) +
+    annotate(geom = 'text', x = results_allhouseg$r, y = y_max * 0.6, hjust = -0.15,
              label = str_wrap(sprintf('All %d housekeeping genes', ncol(hk_mat)), width = 7),
              color = col_allhk) +
-    geom_vline(xintercept = results_allhouseg$adj_r2, color = col_allhk, linewidth = 2) +
+    geom_vline(xintercept = results_allhouseg$r, color = col_allhk, linewidth = 2) +
     theme_bw() +
-    scale_y_continuous(expand = expansion(mult = c(0, 0), add = c(0, 10))) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+    scale_x_continuous(expand = expansion(mult = c(0.05, 0.15))) +
     scale_fill_manual(values = c(housekeeping = col_hk, random = col_random)) +
     ylab('Count') +
-    xlab(expression(paste('Adjusted ', R^{2}))) +
+    xlab('Pearson correlation (r)') +
     ggtitle(str_wrap('A random housekeeping gene sampling presents higher predictive power'))
 
 # --- panel B: example regressions (5th subset of each kind) ---------------------------------------

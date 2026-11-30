@@ -1,4 +1,4 @@
-# Supp S5, step 01: for Flavodoxin, SIT and NRT2, one row per unigene x metaT sample with its normalised
+# Supp S6, step 01: for Flavodoxin, SIT and NRT2, one row per unigene x metaT sample with its normalised
 # metaT, the metaG of the same unigene in the paired metaG sample and the lineage of its placement.
 #
 #   - paired metaG sample: same station, depth and size fraction (sample codes equal except the last two
@@ -11,20 +11,20 @@
 # Input:  data/raw/placement/epang/<gene>.epa_result.jplace.gz (all unigenes, placements and tree)
 #         data/raw/placement/epang_multiplicities_metaT/<gene>/   normalised MATOU metaT per sample
 #         data/raw/placement/epang_multiplicities_metaG/<gene>/   normalised MATOU metaG per sample
-# Output: data/intermediate/supplementary/S5/<gene>.tsv.gz
+# Output: data/intermediate/supplementary/S6/<gene>.tsv.gz
 #         (sample_code, pair, geneid, metaT, metag_sample, metaG, has_metag, group)
 # Run time: ~10 min (8 cores).
 # Original: gene_explorer scripts/figures/metag_coverage_by_lineage.R (build_gene(), its cache in
 #           data/stats/metag_coverage_by_lineage/)
 #
 # Usage (from the project root):
-#   Rscript scripts/00_data_generation/supplementary/S5/01_unigene_metaT_metaG_lineage.R [gene ...] [--out <dir>]
+#   Rscript scripts/00_data_generation/supplementary/S6/01_unigene_metaT_metaG_lineage.R [gene ...] [--out <dir>]
 
 source('R/load.R')
 library(ape)
 
 args <- commandArgs(trailingOnly = TRUE)
-out_dir <- p('intermediate', 'supplementary', 'S5')
+out_dir <- p('intermediate', 'supplementary', 'S6')
 if ('--out' %in% args) {
     out_dir <- args[which(args == '--out') + 1]
     args <- args[-c(which(args == '--out'), which(args == '--out') + 1)]

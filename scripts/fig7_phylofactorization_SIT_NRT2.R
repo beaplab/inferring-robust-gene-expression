@@ -3,8 +3,8 @@
 # Per gene: reference tree (branches coloured by taxonomy, strip next to the tips = clades found by the
 # placement factorization of the per-unigene metaT/HK ratios against the low/high category of the
 # environmental variable) and, next to it, the summed metaT/HK ratio per clade and sample in low and
-# high samples. Labels: Wilcoxon rank-sum p-value (unadjusted) and log2 fold change of the medians
-# (high/low).
+# high samples. Labels: Wilcoxon rank-sum p-value (unadjusted) and fold change of the medians
+# (high/low, signed: 2× = twice as high in high samples, -4× = four times lower).
 #
 # Inputs (data/intermediate/fig7, made by scripts/00_data_generation/fig7/):
 #   SIT_iron_hkratio_factorization/, NRT2_nitrate_hkratio_factorization/

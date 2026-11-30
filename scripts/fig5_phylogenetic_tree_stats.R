@@ -1,6 +1,8 @@
 # Figure 5: statistics of the reference trees of the housekeeping (HK) genes and of the MATOU metaT
 # placements on them, with the three target genes (Flavodoxin, NRT2, SIT) for comparison.
-#   A: number of tips, treeness, median multiplicity per sample and median LWR of every gene
+#   A: number of tips, treeness, median multiplicity per sample, median LWR (of the best placement of
+#      each pquery) and mean EDPL (expected distance between placement locations, relative to the
+#      median tip-to-tip distance of the tree) of every gene
 #      (violin = HK genes coloured by functional category; red = target genes; labels = 3 extremes)
 #   B: toy diagram explaining the likelihood weight ratio (LWR) and the multiplicity
 #   C: placements of one sample (128DCM1GGZZ14) on the trees of rpl5 and RICTOR
@@ -8,6 +10,7 @@
 #
 # Inputs:
 #   data/intermediate/fig5/gene_stats_summary.tsv   scripts/00_data_generation/fig5/01_tree_and_placement_stats.R
+#   data/intermediate/fig5/edpl_summary.tsv         scripts/00_data_generation/fig5/02_edpl.R
 #   data/raw/placement/hk_matou_jplaces/<gene>/128DCM1GGZZ14filter_basal_branches.jplace.gz
 # Original: gene_explorer scripts/figures/phylogenetic_tree_examples_matou.R (figure 10)
 # Output: results/figures/fig5_phylogenetic_tree_stats.{pdf,png}
@@ -22,7 +25,8 @@ suppressPackageStartupMessages({
 example_genes <- c('rpl5', 'RICTOR')
 example_sample <- '128DCM1GGZZ14filter'
 
-gene_stats <- read_tsv(p('intermediate', 'fig5', 'gene_stats_summary.tsv'), show_col_types = FALSE)
+gene_stats <- read_tsv(p('intermediate', 'fig5', 'gene_stats_summary.tsv'), show_col_types = FALSE) %>%
+    left_join(read_tsv(p('intermediate', 'fig5', 'edpl_summary.tsv'), show_col_types = FALSE), by = 'houseg')
 
 # LWR is a magnitude between 0 and 1: single hue, light to dark
 lwr_scale <- scale_colour_gradient(low = '#c6dbef', high = '#08306b', limits = c(0, 1), name = 'LWR')
@@ -47,19 +51,24 @@ gene_stats_cat <- gene_stats %>%
                fct_relevel('Other', 'Target gene', after = Inf))
 
 top_categories <- setdiff(levels(gene_stats_cat$label_short), c('Other', 'Target gene'))
-category_colors <- c('#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#6250d6')[seq_along(top_categories)] %>%
+# Okabe-Ito-based, without its vermillion so no category is confused with the red target genes
+category_colors <- c('#0072B2', '#D9A400', '#00A0A0', '#9467BD', '#56B4E9', '#CC79A7')[seq_along(top_categories)] %>%
     set_names(top_categories) %>%
     c('Other' = 'grey70', 'Target gene' = target_col)
 
 stat_labels <- c(ntips = 'Number of tips',
                  treeness = 'Treeness',
                  median_multiplicity_per_sample = 'Median multiplicity',
-                 lwr_median = 'Median LWR')
-log_stats <- c('median_multiplicity_per_sample')
+                 lwr_median = 'Median LWR',
+                 edpl_norm_mean = 'Mean EDPL')
+log_stats <- c('median_multiplicity_per_sample', 'edpl_norm_mean')
 
-targets_df <- filter(gene_stats_cat, gene_group == 'target')
+targets_df <- filter(gene_stats_cat, gene_group == 'target') %>%
+    # gene symbols in italics, Flavodoxin is a protein name
+    mutate(label_face = if_else(houseg == 'Flavodoxin', 'plain', 'italic'))
 # fixed jitter so that points and labels of the extreme genes match
 set.seed(42)
+target_x <- 1.6
 housekeeping_df <- filter(gene_stats_cat, gene_group == 'housekeeping') %>%
     mutate(x_jit = 1 + runif(n(), -0.15, 0.15))
 
@@ -68,32 +77,41 @@ draw_violins <- function(selcol) {
         filter(!is.na(.data[[selcol]])) %>%
         mutate(rank = rank(.data[[selcol]], ties.method = 'first')) %>%
         filter(rank <= 3 | rank > n() - 3)
+    # nudge of the target labels in data units (log10 units for the log-scaled statistics)
+    y_vals <- gene_stats_cat[[selcol]]
+    if (selcol %in% log_stats) y_vals <- log10(y_vals)
+    target_nudge <- 0.015 * diff(range(y_vals, na.rm = TRUE))
     p <- ggplot(housekeeping_df, aes(y = .data[[selcol]])) +
-        geom_violin(aes(x = 1), colour = 'grey60', fill = 'grey95', width = 0.8, linewidth = 0.3) +
+        geom_violin(aes(x = 1), colour = 'grey60', fill = 'grey95', width = 0.65, linewidth = 0.3) +
         geom_point(aes(x = x_jit, colour = label_short), size = 0.5, alpha = 0.7) +
         # median as a short horizontal bar
         stat_summary(aes(x = 0.9, xend = 1.1, yend = after_stat(y)), fun = median,
                      geom = 'segment', linewidth = 0.6, colour = 'black') +
         geom_text_repel(data = extremes_df, aes(x = x_jit, label = houseg), colour = 'grey30',
-                        size = 1.9, nudge_x = -0.35, direction = 'y', hjust = 1,
+                        size = 1.9, fontface = 'italic', nudge_x = -0.35, direction = 'y', hjust = 1,
                         box.padding = 0.3, force = 3, segment.size = 0.2,
                         min.segment.length = 0, max.overlaps = Inf, seed = 42) +
-        # target genes in their own column, close to the housekeeping violin
-        geom_point(data = targets_df, aes(x = 1.85, colour = label_short), size = 1.3) +
-        geom_text_repel(data = targets_df, aes(x = 1.85, label = houseg), colour = target_col,
-                        size = 2.1, nudge_x = 0.25, direction = 'y', hjust = 0,
-                        segment.size = 0.2, min.segment.length = 0, seed = 42) +
+        # target genes in their own narrow column, labels on top of the points
+        geom_point(data = targets_df, aes(x = target_x, colour = label_short), size = 1.3) +
+        geom_text_repel(data = targets_df, aes(x = target_x, label = houseg, fontface = label_face), colour = target_col,
+                        size = 2, nudge_y = target_nudge, vjust = 0,
+                        # labels kept inside the target column, off the violins
+                        xlim = c(1.35, 2),
+                        box.padding = 0.05, point.padding = 0,
+                        segment.size = 0.2, min.segment.length = 0.3, seed = 42) +
         # targets keep their colour but are not listed in the legend
         scale_colour_manual(values = category_colors, breaks = c(top_categories, 'Other'),
                             name = 'Housekeeping genes functional category') +
-        scale_x_continuous(breaks = NULL, limits = c(0.35, 2.75)) +
+        scale_x_continuous(breaks = NULL, limits = c(0.35, 2)) +
+        coord_cartesian(clip = 'off') +
         labs(title = stat_labels[[selcol]], x = NULL, y = NULL) +
         a4_theme +
         theme(panel.grid.major.x = element_blank(),
               plot.title = element_text(face = 'plain', size = 9))
-    # extra room on top so the labels of the maximum genes do not overlap
-    y_expand <- expansion(mult = c(0.03, 0.12))
-    p + if (selcol %in% log_stats) scale_y_log10(expand = y_expand) else scale_y_continuous(expand = y_expand)
+    # extra room on top and bottom so the labels of the extreme genes do not overlap
+    y_expand <- expansion(mult = c(0.07, 0.12))
+    p <- p + if (selcol %in% log_stats) scale_y_log10(expand = y_expand) else scale_y_continuous(expand = y_expand)
+    p
 }
 
 violin_plots <- map(names(stat_labels), draw_violins)
@@ -220,7 +238,7 @@ tree_cell <- function(gene, tag = NULL, crop = 0.14, lwr_legend = FALSE) {
         labs(title = gene, tag = tag, x = NULL, y = NULL) +
         a4_theme +
         theme(panel.grid = element_blank(), axis.text = element_blank(),
-              plot.title = element_text(face = 'plain', size = 9, hjust = 0.5),
+              plot.title = element_text(face = 'italic', size = 9, hjust = 0.5),
               # tag pushed inwards so it does not touch the explanation box
               plot.tag.position = c(0.06, 0.99),
               legend.position = if (lwr_legend) 'inside' else 'none',

@@ -69,15 +69,17 @@ tables that were copied before:
 
 They held the same values. The header of the script says where each column comes from.
 
-### Fig 2: *Pelagomonas* iron DE and Flavodoxin metaT/metaG ratios
+### Fig 2: *Pelagomonas* iron DE and Flavodoxin metaT/HK ratios
 | Step | Output (`data/intermediate/fig2/`) | Run time |
 |---|---|---|
 | `fig2/01_pelagomonas_fastemu_iron.R` | `pelagomonas_fastemu_iron_coeffs.tsv` (copy of `fastemu_reference_comparison/all_hk/`; fits `.rds` there) | ~13 h |
 | `fig2/01b`, `01c`, `01d` | reference-set comparison (paper 73-HK selection vs all 281 HK) and convergence scan, in `fastemu_reference_comparison/` | seconds; scan ~1 h |
 | `fig2/02_flavodoxin_sample_iron.R` | `flavodoxin_samples_iron.tsv` (iron of every sample, polar ones added) | seconds |
 | `fig2/03_flavodoxin_metaT_metaG_ratios.R` | `flavodoxin_metaT_metaG_pergene_counts.tsv.gz`, `flavodoxin_metagratio_jplace/` | ~10 min |
-| `fig2/04_flavodoxin_ratio_factorization.R` | `flavodoxin_ratio_factorization/` | ~30 min |
+| `fig2/04_flavodoxin_ratio_factorization.R [hkratio\|metagratio]` | `flavodoxin_hkratio_factorization/` (used by Fig 2); `metagratio`: `flavodoxin_ratio_factorization/` (the figure before 2026-11-27) | ~30 min |
 | `fig2/05_flavodoxin_graff2023_clades.R` | `flavodoxin_graff2023_clade_ratios.tsv` | ~10 min |
+
+Since 2026-11-27 the Fig 2 violins use the metaT/HK ratio clade sums of `supplementary/S5/02` (`S5/graff2023_hkratio_counts.tsv`), and 04 `hkratio` reads the HK-ratio jplaces of `S5/01`; 03 (metaT/metaG per unigene) feeds Supp S7 and S5/03. 05 and the `S5/graff2023_*` tables of S5/02 also feed Supp S5 A.
 
 ### Fig 3: genetic context of *Florenciella parvula*
 | Step | Output (`data/intermediate/fig3/`) | Run time |
@@ -92,6 +94,7 @@ They held the same values. The header of the script says where each column comes
 | Step | Output (`data/intermediate/fig5/`) | Run time |
 |---|---|---|
 | `fig5/01_tree_and_placement_stats.R` | `gene_stats_summary.tsv`, `per_sample_placements.tsv.gz`, `lwr_distribution_recalc.tsv.gz` | hours |
+| `fig5/02_edpl.R` (gappa examine edpl) | `edpl_summary.tsv`, `edpl_distribution.tsv.gz` | ~30 min |
 
 ### Fig 6: taxonomic composition of the housekeeping genes (also feeds Fig 7)
 | Step | Output | Run time |
@@ -108,10 +111,21 @@ They held the same values. The header of the script says where each column comes
 | `fig7/02_metaT_HK_ratios.R <SIT\|NRT2>` (needs fig6/02, fig6/03) | `<gene>_hk_normalisation/`, `<gene>_hkratio_jplace/` | ~10 min per gene |
 | `fig7/03_hkratio_factorization.R <SIT\|NRT2>` | `SIT_iron_hkratio_factorization/`, `NRT2_nitrate_hkratio_factorization/` | ~30 min per gene |
 
-`fig7/02` also takes `Flavodoxin` (Supp S7, written to `data/intermediate/supplementary/S7/`), and `fig7/03`
+`fig7/02` also takes `Flavodoxin` (Supp S5, written to `data/intermediate/supplementary/S5/`), and `fig7/03`
 takes `metagratio` as a second argument (Supp S9, written to `data/intermediate/supplementary/S9/`).
 
 Fig 4 has no data-generation step: it starts from the *Pelagomonas* TPM table in `data/raw/`.
+
+## Workflows (`workflows/`)
+`01_florenciella_fastemu_iron.R`: the *F. parvula* iron fastEmu model (hours, 6 workers of ~7 GB) shown in
+`workflows/florenciella_parvula.qmd`. Output in `data/intermediate/workflows/florenciella_de/`, copied from the
+original DF run (`src/analysis/differential_expression_florenciella.R`) and not rerun. `--prepare-only`
+builds the count matrix only. It was checked on 2026-11-25: 56 samples (22 high / 34 low iron), 3,292 genes and
+80 reference HK genes, the same as the DF run, with the new `tara_env.tsv.gz`.
+
+`workflows/flavodoxin_tree.qmd` has no step of its own. It shows the commands of upstream 03a, 06, 07, 09,
+S5/01, S5/02 and fig2/04 (the last three can be rerun with `-P run_ratios:true` / `-P run_clades:true`) and reads
+the outputs of fig2/02-05, fig5/01-02 and S5/01-03.
 
 ## Supplementary (`supplementary/`)
 Outputs go to `data/intermediate/supplementary/<item>/`. S1, S2, S8 and T1 have no step of their own: S1, S2
@@ -122,22 +136,25 @@ and S8 start from `data/raw/quantification/`, and T1 from fig5/01, fig6/03 and f
 | `S3/01_blast_bathycoccus_vs_matou.sh` | `data/raw/quantification/statistics/bathycoccus_prasinos_blast_92id.tsv` | ~1 h |
 | `S3/02_bathycoccus_matou_tables.R` | `S3/bathycoccus_prasinos_matou_{metaT,metaG}.tsv` (paper copies in `data/raw/quantification/statistics/`) | ~1 h (streams the MATOU tables) |
 | `S4/01_read_vs_seq_placement_caches.R [gene ...]` | `S4/aggregated/<gene>.rds` (7 genes) | hours |
-| `S5/01_unigene_metaT_metaG_lineage.R [gene ...]` | `S5/<gene>.tsv.gz` | ~10 min per gene |
-| `S6/01_metag_taxonomic_bias.R [ncores] [out]` (needs fig6/03; step 3 also fig2/03, S7/01, S9/01, fig7/02) | `S6/hk_lineage_shares.tsv.gz`, `hk_detection.tsv`, `<gene>_detection.tsv` | ~6 min with 16 cores, ~60 GB RAM |
-| `S7/01_flavodoxin_hk_ratios.sh` (= `fig7/02 Flavodoxin`) | `S7/Flavodoxin_hk_normalisation/`, `S7/Flavodoxin_hkratio_jplace/` | ~2 min with 8 cores |
-| `S7/02_graff2023_clade_sums.R` (needs fig2/02, S7/01) | `S7/graff2023_{metaT,metaG,hkratio}_counts.tsv`, `S7/graff2023_hkratio_pergene.tsv.gz` | ~30 min |
+| `S5/01_flavodoxin_hk_ratios.sh` (= `fig7/02 Flavodoxin`) | `S5/Flavodoxin_hk_normalisation/`, `S5/Flavodoxin_hkratio_jplace/` | ~2 min with 8 cores |
+| `S5/02_graff2023_clade_sums.R` (needs fig2/02, S5/01) | `S5/graff2023_{metaT,metaG,hkratio}_counts.tsv`, `S5/graff2023_hkratio_pergene.tsv.gz` (Fig 2 violins: `hkratio_counts`; Supp S5 A: all) | ~30 min |
+| `S5/03_hk_denominator_clade_sums.R` (needs fig2/03, fig2/04, S9/01, fig7/03; fig7/02 or the GE copies) | `S5/hk_denominator_clade_sums.tsv.gz` (HK denominator and metaG per factorization clade and sample) | ~1 min |
+| `S6/01_unigene_metaT_metaG_lineage.R [gene ...]` | `S6/<gene>.tsv.gz` | ~10 min per gene |
+| `S7/01_metag_taxonomic_bias.R [ncores] [out]` (needs fig6/03; step 3 also fig2/03, S5/01, S9/01, fig7/02) | `S7/hk_lineage_shares.tsv.gz`, `hk_detection.tsv`, `<gene>_detection.tsv` | ~6 min with 16 cores, ~60 GB RAM |
 | `S9/01_metaT_metaG_ratios.R <SIT\|NRT2>` | `S9/<gene>_metaT_metaG_pergene_counts.tsv.gz`, `S9/<gene>_metagratio_jplace/` | ~10 min per gene |
 | `fig7/03_hkratio_factorization.R <SIT\|NRT2> metagratio` (needs fig7/01, S9/01) | `S9/SIT_iron_metagratio_factorization/`, `S9/NRT2_nitrate_metagratio_factorization/` | ~30 min per gene |
 
-Caches copied from GE and DF (not regenerated here): `S4/aggregated/`, `S5/*.tsv.gz`, the `S6` tables, the
-`S7` clade tables and the per-unigene HK-ratio multiplicities (GE `graff2023_hkratio_multiplicities/`, 2,668
+Caches copied from GE and DF (not regenerated here): `S4/aggregated/`, `S6/*.tsv.gz`, the `S7` tables, the
+`S5` clade tables and the per-unigene HK-ratio multiplicities (GE `graff2023_hkratio_multiplicities/`, 2,668
 files, merged into `graff2023_hkratio_pergene.tsv.gz`, 10 MB, same values), and from each S9 factorization folder the
 files the figure reads (the clade jplaces, 250 MB, were left out). Not copied:
 - the per-gene caches of S4 (`per_name/`, `krd/`: 1.2 GB)
-- the S6 `hk_assign/` cache (124 MB; step 0 remakes it in ~5 min)
+- the S7 `hk_assign/` cache (124 MB; step 0 remakes it in ~5 min)
 
 New symlinks in `data/raw/placement/`:
 - `{SIT,NRT2}_metagratios_jplace` → GE `phylofactorization_<gene>/ratios_jplace_scaled`
+- `{Flavodoxin,SIT,NRT2}_hk_normalisation` → GE `phylofactorization_<gene>/hk_normalisation` (`pergene_hkratios.tsv.gz`; S5/03 reads it when fig7/02 has not been run here)
+- `{Flavodoxin,SIT,NRT2}_hkratio_clade_multiplicities` → GE `phylofactorization_<gene>/categorical_{iron,nitrate}_hkratio_analysis/clade_ratio_multiplicities` (clade of each unigene per sample; S5/03 reads it when fig7/03 has not kept it here. The Flavodoxin factorization of fig2/04 does not extract clades; its `factor_taxa.csv` is identical to GE's, so the clades are the same)
 - `read_placements_metazoa_extracted` → GE `data/placement/placements_metazoa_extracted` (read placements of Richter et al., 147 GB)
 
 ## Dependencies between figures
@@ -155,11 +172,12 @@ fig2/02 ──► fig2/03 ──► fig2/04, fig2/05
 00_env_table ──► fig2/01, fig2/02, fig6/04, fig7/01
 
 Supplementary:
-fig2/02 ──► fig7/02 Flavodoxin (= S7/01) ──► S7/02
+fig2/02 ──► fig7/02 Flavodoxin (= S5/01) ──► S5/02
+fig2/03, fig2/04, S9/01, fig7/02-03 ──► S5/03
 S9/01 ──► fig7/03 metagratio
-fig6/03 ──► S6/01 ◄── (step 3) fig2/03, S7/01, S9/01, fig7/02
+fig6/03 ──► S7/01 ◄── (step 3) fig2/03, S5/01, S9/01, fig7/02
 fig5/01, fig6/03, fig6/04 ──► T1
-upstream/09 ──► S5/01, S9/01, S4/01 (with the read placements of Richter et al.)
+upstream/09 ──► S6/01, S9/01, S4/01 (with the read placements of Richter et al.)
 ```
 
 ## Checked against the paper outputs (2026-11-19)
@@ -189,10 +207,10 @@ Supplementary steps (2026-11-20):
 |---|---|---|
 | S3/02 | step 1 (unigene selection) | same 5284 unigenes as DF's `bathycoccus_prasinos_geneids.tsv`; but the paper's metaT/metaG tables predate that blast table: 43 of their 5106 unigenes are not selected now (MATOU extraction not rerun) |
 | S4/01 | ABCE: sample matching (396 samples); extraction, assign and EDPL of 2 samples | identical to the cached rds |
-| S5/01 | SIT and Flavodoxin | identical |
-| S6/01 | steps 0-2, full run (into the scratchpad); step 3 for Flavodoxin | identical |
+| S5/02 | 2 samples of metaT, metaG and HK ratio | clade sums and per-unigene multiplicities identical; the merged `graff2023_hkratio_pergene.tsv.gz` also identical for 2 samples (2026-11-20) |
+| S6/01 | SIT and Flavodoxin | identical |
+| S7/01 | steps 0-2, full run (into the scratchpad); step 3 for Flavodoxin | identical |
 | fig7/02 (extended) | full runs of SIT and Flavodoxin | `pergene_hkratios` identical (318,114 and 981,919 rows); Flavodoxin taxonomy fix identical |
-| S7/02 | 2 samples of metaT, metaG and HK ratio | clade sums and per-unigene multiplicities identical; the merged `graff2023_hkratio_pergene.tsv.gz` also identical for 2 samples (2026-11-20) |
 | S9/01 | 2 SIT samples | per-gene counts and ratio jplaces identical |
 | fig7/03 metagratio (helpers) | clades of both genes; clade sums of 2 SIT samples | identical |
 

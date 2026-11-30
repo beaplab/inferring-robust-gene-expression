@@ -1,4 +1,4 @@
-# Supp S6, step 01: taxonomic bias of the MATOU metaG relative to metaT, measured on the housekeeping (HK)
+# Supp S7, step 01: taxonomic bias of the MATOU metaG relative to metaT, measured on the housekeeping (HK)
 # genes.
 #
 # HK expression per gene copy should vary little between lineages, so the share of a lineage in HK metaG
@@ -20,15 +20,15 @@
 #         data/raw/placement/matou_tables/matou_meta{T,G}_table_seqs_hk.csv.gz
 #         data/intermediate/fig6/housekeeping_gene_filter_matou.tsv (the 318 HK genes)
 #         step 3: per-gene metaT/metaG counts (Flavodoxin: intermediate/fig2; SIT, NRT2: S9/01) and the
-#         gappa assign of the gene's unigenes (Flavodoxin: S7/01; SIT, NRT2: fig7/02)
-# Output: data/intermediate/supplementary/S6/hk_lineage_shares.tsv.gz, hk_detection.tsv, <gene>_detection.tsv
+#         gappa assign of the gene's unigenes (Flavodoxin: S5/01; SIT, NRT2: fig7/02)
+# Output: data/intermediate/supplementary/S7/hk_lineage_shares.tsv.gz, hk_detection.tsv, <gene>_detection.tsv
 #         hk_assign/<HK gene>/per_query.tsv.gz (cache of step 0, 124 MB, not copied into the project)
 # Run time: ~15 min with 16 cores; ~60 GB RAM (HK metaT table).
 # Original: gene_explorer scripts/analysis/metag_taxonomic_bias.R (printed summary of the first run:
 #           gene_explorer results/metag_taxonomic_bias.txt)
 #
 # Usage (from the project root):
-#   Rscript scripts/00_data_generation/supplementary/S6/01_metag_taxonomic_bias.R [ncores] [out_dir]
+#   Rscript scripts/00_data_generation/supplementary/S7/01_metag_taxonomic_bias.R [ncores] [out_dir]
 
 source('R/load.R')
 suppressPackageStartupMessages({
@@ -38,7 +38,7 @@ suppressPackageStartupMessages({
 
 args <- commandArgs(trailingOnly = TRUE)
 ncores <- if (length(args) >= 1) as.integer(args[1]) else 16
-outdir <- if (length(args) >= 2) args[2] else p('intermediate', 'supplementary', 'S6')
+outdir <- if (length(args) >= 2) args[2] else p('intermediate', 'supplementary', 'S7')
 setDTthreads(ncores)
 options(width = 200)
 
@@ -52,7 +52,7 @@ dir.create(assign_dir, showWarnings = FALSE, recursive = TRUE)
 # step 3 inputs per target gene: per-gene counts and gappa assign of its unigenes
 target_inputs <- list(
     Flavodoxin = c(counts = p('intermediate', 'fig2', 'flavodoxin_metaT_metaG_pergene_counts.tsv.gz'),
-                   assign = p('intermediate', 'supplementary', 'S7', 'Flavodoxin_hk_normalisation', 'assign', 'per_query.tsv')),
+                   assign = p('intermediate', 'supplementary', 'S5', 'Flavodoxin_hk_normalisation', 'assign', 'per_query.tsv')),
     SIT = c(counts = p('intermediate', 'supplementary', 'S9', 'SIT_metaT_metaG_pergene_counts.tsv.gz'),
             assign = p('intermediate', 'fig7', 'SIT_hk_normalisation', 'assign', 'per_query.tsv')),
     NRT2 = c(counts = p('intermediate', 'supplementary', 'S9', 'NRT2_metaT_metaG_pergene_counts.tsv.gz'),

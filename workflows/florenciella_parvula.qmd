@@ -1,0 +1,1091 @@
+---
+title: "*Florenciella parvula*: from genetic context to differential expression"
+subtitle: "A step-by-step walk-through of Figure 3 and the iron differential expression"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    embed-resources: true
+    fig-align: center
+execute:
+  echo: true
+  warning: false
+  message: false
+knitr:
+  opts_knit:
+    root.dir: ".."
+params:
+  run_fastemu: false
+---
+
+<!--
+Render from the project root with the system R (quarto's default R, miniconda, has no tidyverse):
+    QUARTO_R=/usr/bin/R quarto render workflows/florenciella_parvula.qmd
+Rerun the fastEmu model too (hours, ~40 GB of RAM):
+    QUARTO_R=/usr/bin/R quarto render workflows/florenciella_parvula.qmd -P run_fastemu:true
+-->
+
+# Why *Florenciella parvula*?
+
+To show how to analyse a single species in metatranscriptomes, the paper follows two examples. The first
+one is *Pelagomonas calceolata*, one of the most abundant algae in the ocean (Fig 2). The second one is
+*Florenciella parvula*, a dictyochophyte with a mixotrophic lifestyle: it both photosynthesises and eats
+other cells (Li et al. 2020, Edwards et al. 2023). It is far less abundant than *Pelagomonas*, but
+transcriptomes of several of its sister species are available. With these we can ask **at which taxonomic
+resolution the expression we measure really holds**. When we map metatranscriptomic reads to the *F.
+parvula* transcriptome, does a gene measure *F. parvula*, the whole *Florenciella* genus, or something
+else?
+
+This notebook rebuilds Figure 3 (`scripts/fig3_florenciella_context.R`) one panel at a time. The code
+is folded: click **Show code** above any output to see how it was made, or use the **Code** menu at the
+top to show all of it. It explains
+what each panel shows, and then uses the result to set up a differential expression analysis of *F.
+parvula* against iron (DF `src/analysis/differential_expression_florenciella.R`).
+
+```{r setup}
+source('R/load.R')
+suppressPackageStartupMessages({
+    library(patchwork)
+    library(viridis)
+    library(ggtext)
+    library(ggridges)
+    library(ggmagnify)
+})
+
+fig3_dir <- p('intermediate', 'fig3')
+
+# Text size of the whole figure: themes at base size 14 (ggplot default 11), and every fixed text size
+# multiplied by the same factor
+text_scale <- 14 / 11
+```
+
+## Names and colours
+
+Every table names the species differently: file names, transcriptome names, MAG names. The tables are
+joined on a single short name. The colours of the gene classes (panel D) are fixed here, because the
+dendrogram of panel A reuses them.
+
+```{r names}
+# file / transcriptome names -> short names, the keys used to join the tables
+shortnames <- c(
+    EP00618_Florenciella_parvula = 'Florenciella parvula',
+    EP00619_Florenciella_sp_RCC1007 = 'RCC1007',
+    EP00620_Florenciella_sp_RCC1587 = 'RCC1587',
+    EP00621_Florenciella_sp_RCC1693 = 'RCC1693',
+    pelagomonas_aa = 'Pelagomonas',
+    Pelagomonas_calceolata = 'Pelagomonas',
+    TARA_ARC_108_MAG_00262 = 'TARAARC108',
+    TARA_MED_95_MAG_00475 = 'TARAMED95',
+    TARA_SOC_28_MAG_00069 = 'TARASOC28',
+    TARA_ARC_108_MAG_00262_CDS = 'TARAARC108',
+    TARA_MED_95_MAG_00475_CDS = 'TARAMED95',
+    TARA_SOC_28_MAG_00069_CDS = 'TARASOC28'
+)
+
+# display labels (markdown, rendered with ggtext::element_markdown)
+display_names <- c(
+    'Florenciella parvula' = '*Florenciella parvula*',
+    RCC1007 = '*Florenciella* sp. RCC1007',
+    RCC1587 = '*Florenciella* sp. RCC1587',
+    RCC1693 = '*Florenciella* sp. RCC1693',
+    Pelagomonas = '*Pelagomonas calceolata*',
+    TARAARC108 = 'TARAARC108',
+    TARAMED95 = 'TARAMED95',
+    TARASOC28 = 'TARASOC28'
+)
+
+# Gene classification of panel D, also used for the dendrogram of panel A
+status_levels <- c('Specific to\nspecies level', 'Crossmapping with \nsister species',
+                   'Established at\ngenus level', 'To be removed')
+status_colors <- setNames(inferno(5)[2:5], status_levels)
+species_status <- c(
+    'Florenciella parvula' = status_levels[1],
+    RCC1587 = status_levels[2],
+    RCC1693 = status_levels[2],
+    RCC1007 = status_levels[3],
+    TARAARC108 = status_levels[3],
+    TARAMED95 = status_levels[3],
+    TARASOC28 = status_levels[3],
+    Pelagomonas = status_levels[4]
+)
+
+# Crossmapping categories (scripts/00_data_generation/fig3/03_crossmapping.R).
+# 'only reads crossmapped!' (every read crossmaps) is pooled with the large category.
+crossmap_levels <- c('no crossmapping', 'small amount of crossmapping (<10%)',
+                     'intermediate situation (10-50%)', 'large crossmapping (>50%)')
+pool_only_crossmapped <- function(category) {
+    ifelse(category == 'only reads crossmapped!', 'large crossmapping (>50%)', category)
+}
+
+# Left indent (pt) for the titles of panels C and E in the assembled figure
+panel_title_indent <- 36
+```
+
+# How related are the species? (panel A)
+
+Before looking at any read, we measure how close the transcriptomes are. The comparison covers the four
+*Florenciella* transcriptomes (EukProt), three *Florenciella* single-cell/metagenome-assembled genomes
+(SMAGs) from Tara (Delmont et al. 2022), and *P. calceolata* as the outgroup. For each pair it computes
+the average amino-acid identity (AAI) with sourmash (`00_data_generation/fig3/01_aai_sourmash.sh`).
+
+```{r aai-data}
+anidf <- read_csv(file.path(fig3_dir, 'compar_transcriptomes.csv'), show_col_types = FALSE) %>%
+    mutate(species = colnames(.)) %>%
+    filter(!str_detect(species, 'TOPAZ')) %>%
+    select(!contains('TOPAZ')) %>%
+    select(-species)
+colnames(anidf) <- basename(colnames(anidf)) %>% str_remove('.faa.gz|.faa|.gmove.pep.faa|.fasta')
+anidf <- rename_with(anidf, ~ shortnames[.x])
+
+ani_mat <- as.matrix(anidf)
+rownames(ani_mat) <- colnames(ani_mat)
+round(ani_mat, 2)
+```
+
+The species are ordered by average-linkage clustering of `1 - AAI`. The branches are then rotated (the
+tree itself does not change) so that, at each node, the branch closer to *F. parvula* goes up. *F.
+parvula* ends up on top and *Pelagomonas* at the bottom. Panels A, B and E all use this order.
+
+```{r aai-order}
+species_hc <- hclust(as.dist(1 - ani_mat), method = 'average')
+species_hc <- as.hclust(reorder(as.dendrogram(species_hc),
+                                wts = ani_mat[, 'Florenciella parvula'], agglo.FUN = max))
+taxorder <- species_hc$labels[species_hc$order]
+taxorder
+```
+
+```{r aai-plot}
+#| fig-width: 7
+#| fig-height: 6
+ani_long <- anidf %>%
+    mutate(genomes = colnames(.)) %>%
+    pivot_longer(names_to = 'genomes2', values_to = 'ani', cols = -genomes) %>%
+    mutate(genomes = factor(genomes, levels = taxorder),
+           # columns in the row order read top-down, so the diagonal runs top-left to bottom-right
+           genomes2 = factor(genomes2, levels = rev(taxorder)),
+           textcolor = ifelse(ani > 0.75, 'white', 'black'))
+
+ani_heatmap_gg <- ggplot(ani_long, aes(x = genomes2, y = genomes)) +
+    geom_tile(aes(fill = ani), color = 'white') +
+    geom_text(aes(label = sprintf('%.2f', ani), color = textcolor), size = 3) +
+    scale_fill_gradient(low = '#E8C4C4', high = 'firebrick', name = 'AAI',
+                        guide = guide_colorbar(barwidth = unit(6, 'cm'), barheight = unit(0.4, 'cm'))) +
+    scale_color_identity() +
+    scale_y_discrete(position = 'right', labels = display_names) +
+    labs(caption = 'TARAARC108, TARAMED95 and TARASOC28 are partial SMAG genomes.',
+         title = str_wrap('What is the overall genomic relatedness of the species?', 40)) +
+    theme_minimal(base_size = 11 * text_scale) +
+    theme(axis.text.x = element_blank(),
+          axis.ticks.x = element_blank(),
+          axis.text.y.right = element_markdown(hjust = 1),
+          axis.title = element_blank(),
+          panel.grid = element_blank(),
+          legend.position = 'bottom',
+          plot.margin = margin(r = 6, t = 6),
+          plot.caption = element_text(hjust = 0, size = 8 * text_scale, color = 'grey30', margin = margin(t = 2)))
+
+# Segments of a dendrogram (hclust) with the leaves at leaf_x. A branch keeps the group colour of its
+# leaves while they all share it, and is black (NA) above where groups merge.
+build_dendro_segments <- function(hc, leaf_x, leaf_group) {
+    n <- length(hc$order)
+    node_x <- numeric(n - 1)
+    node_group <- rep(NA_character_, n - 1)
+
+    x_of <- function(node) if (node < 0) leaf_x[[hc$labels[-node]]] else node_x[node]
+    y_of <- function(node) if (node < 0) 0 else hc$height[node]
+    group_of <- function(node) if (node < 0) leaf_group[[hc$labels[-node]]] else node_group[node]
+
+    segments <- vector('list', n - 1)
+    for (i in seq_len(n - 1)) {
+        left <- hc$merge[i, 1]
+        right <- hc$merge[i, 2]
+        x_left <- x_of(left)
+        x_right <- x_of(right)
+        node_x[i] <- (x_left + x_right) / 2
+        g_left <- group_of(left)
+        g_right <- group_of(right)
+        node_group[i] <- if (identical(g_left, g_right)) g_left else NA_character_
+
+        segments[[i]] <- tibble(
+            x = c(x_left, x_right, x_left),
+            y = c(y_of(left), y_of(right), hc$height[i]),
+            xend = c(x_left, x_right, x_right),
+            yend = c(hc$height[i], hc$height[i], hc$height[i]),
+            group = c(g_left, g_right, node_group[i]))
+    }
+    bind_rows(segments)
+}
+
+n_species <- length(taxorder)
+dendro_segments <- build_dendro_segments(species_hc, setNames(seq_along(taxorder), taxorder), species_status)
+
+dendro_gg <- ggplot(dendro_segments) +
+    geom_segment(aes(x = x, y = y, xend = xend, yend = yend, color = group),
+                 linewidth = 0.9, lineend = 'square') +
+    # dots at the leaf tips: the within-Florenciella branches are very short
+    geom_point(data = tibble(x = seq_along(taxorder), y = 0, group = species_status[taxorder]),
+               aes(x = x, y = y, color = group), size = 3) +
+    scale_color_manual(values = status_colors, na.value = 'black', guide = 'none') +
+    # 0.4/0.6 matches the default discrete-axis expansion, so leaves line up with the heatmap rows
+    scale_x_continuous(limits = c(0.4, n_species + 0.6), expand = c(0, 0)) +
+    scale_y_reverse(expand = expansion(mult = c(0.02, 0.05))) +
+    coord_flip(clip = 'off') +
+    labs(tag = 'A') +
+    theme_void(base_size = 11 * text_scale) +
+    theme(plot.margin = margin(r = 2, t = 6, b = 6))
+
+ani_row <- (dendro_gg | ani_heatmap_gg) + plot_layout(widths = c(0.4, 5))
+
+# legend stacked below the caption (ggplot draws the caption below the legend)
+ani_legend <- cowplot::get_legend(ani_heatmap_gg)
+ani_gg <- (ani_row & theme(legend.position = 'none')) /
+    wrap_elements(full = ani_legend) +
+    plot_layout(heights = c(5, 2.6))
+ani_gg
+```
+
+```{r aai-numbers}
+#| echo: false
+aai <- function(sp) sprintf('%.2f', ani_mat['Florenciella parvula', sp])
+smag_range <- range(ani_mat['Florenciella parvula', c('TARAARC108', 'TARAMED95', 'TARASOC28')])
+```
+
+*F. parvula* is genetically close to *Florenciella* spp. RCC1587 and RCC1693, with an AAI of
+`r aai('RCC1587')` and `r aai('RCC1693')`. RCC1007 is further away (AAI `r aai('RCC1007')`), at a level
+similar to the Tara SMAGs (`r sprintf('%.2f-%.2f', smag_range[1], smag_range[2])`). The SMAGs are
+partial genomes, so their AAI rests on fewer genes. *P. calceolata*, the outgroup, sits at
+`r aai('Pelagomonas')`. The dendrogram is coloured by the gene class (panel D) that each group of species
+drives. Sister species (RCC1587, RCC1693), genus-level relatives (RCC1007 and the SMAGs), and the
+outgroup each correspond to a type of gene whose expression cannot be assigned to *F. parvula* alone.
+
+# From relatedness to crossmapping (panel B)
+
+AAI is an average over all genes, but the problem arises gene by gene. The reads of each
+metatranscriptomic sample were mapped **separately** to every transcriptome. A read of a *F. parvula* gene
+**crossmaps** when the same read also maps to the other species. For each *F. parvula* gene and each
+other species, summed over the samples, `03_crossmapping.R` computes
+
+$$\text{ratio} = \frac{\text{crossmapped reads}}{\text{reads that do not crossmap}}$$
+
+and bins it into four categories (0, ≤ 0.1, 0.1–0.5, ≥ 0.5). The labels say "%", but the ratio is
+crossmapped reads over non-crossmapped ones, not a share of all the reads. A second layer comes from
+BLAST (`02_blast_florenciella.sh`). When a *F. parvula* gene has no blastn hit (≥ 80% identity over
+≥ 100 nt) in the other species, the gene is called **absent** there (white).
+
+```{r crossmap-data}
+florenciella_tpm <- read_tsv(p('quant_alignment', 'TPM_EP00618_Florenciella_parvula_quant-over_2012_carradec_tara.tsv'),
+                             show_col_types = FALSE)
+
+# F. parvula genes ranked by mean TPM over the samples
+rank_ab_gene <- florenciella_tpm %>%
+    pivot_longer(names_to = 'gene_name', values_to = 'tpm', cols = -sample) %>%
+    group_by(gene_name) %>%
+    summarize(mean.tpm = mean(tpm)) %>%
+    arrange(-mean.tpm) %>%
+    mutate(rank = 1:nrow(.))
+
+crossmapping <- read_tsv(file.path(fig3_dir, 'crossmapping_florenciella_against_all_transcriptomes.tsv.gz'),
+                         show_col_types = FALSE)
+
+# F. parvula genes with a blastn hit (>= 80% identity over >= 100 nt) in each other species
+selection_present <- read_tsv(file.path(fig3_dir, 'blast_Florenciella_allgenomes.tsv.gz'), show_col_types = FALSE) %>%
+    mutate(subject = recode(subject, Pelagomonas_calceolata = 'Pelagomonas', !!!as.list(shortnames))) %>%
+    distinct(subject, qseqid) %>%
+    mutate(presence = 'yes')
+```
+
+Here is a worked example: the gene ranked 24 by expression, against RCC1007.
+
+```{r crossmap-example}
+example_gene <- rank_ab_gene$gene_name[rank_ab_gene$rank == 24]
+example_row <- crossmapping %>%
+    filter(comparison == 'RCC1007', gene_name == example_gene) %>%
+    distinct(gene_name, reads_crossmap, reads_nocrossmap, ratio, category_cross, Description)
+example_row
+```
+
+Of the reads of `r example_gene`, `r scales::comma(example_row$reads_crossmap)` also map to RCC1007 and
+`r scales::comma(example_row$reads_nocrossmap)` do not. So
+`r scales::percent(example_row$reads_crossmap / (example_row$reads_crossmap + example_row$reads_nocrossmap))`
+of its reads are shared (ratio `r round(example_row$ratio, 2)`), and the gene falls in the "large
+crossmapping" class.
+
+```{r crossmap-plot}
+#| fig-width: 10
+#| fig-height: 5.5
+# Crossmapping category of the top-ranked F. parvula genes with one species
+rank_crossmapping <- function(species) {
+    rank_ab_gene %>%
+        filter(rank < 2000) %>%
+        left_join(filter(crossmapping, comparison == species), by = 'gene_name') %>%
+        mutate(category_cross = factor(pool_only_crossmapped(category_cross), levels = crossmap_levels))
+}
+
+comparisons <- intersect(taxorder, unique(crossmapping$comparison))
+names(comparisons) <- comparisons
+rank_cross <- map(comparisons, rank_crossmapping)
+
+# 'gene absent' (no BLAST hit in the other species) is white, the four crossmapping categories a ramp
+category_levels <- c('gene absent // no correspondence in genome', crossmap_levels)
+category_labels <- c('gene absent\n(no correspondence\nin genome)', str_wrap(crossmap_levels, 22))
+category_colors <- setNames(c('white', colorRampPalette(c('#E8C4C4', 'firebrick'))(4)), category_labels)
+
+# The legend is split in two: 'gene absent' on its own (white key with a grey border) and the four
+# crossmapping categories under a 'gene present' title
+absent_legend <- cowplot::get_legend(
+    ggplot(tibble(x = 1, y = 1, f = category_labels[1]), aes(x, y, fill = f)) +
+        geom_tile(color = 'grey50', linewidth = 0.5) +
+        scale_fill_manual(values = category_colors, name = NULL) +
+        theme_minimal(base_size = 11 * text_scale) +
+        theme(legend.position = 'bottom', legend.text = element_text(size = 11 * 0.8)) +
+        guides(fill = guide_legend(keywidth = unit(1.4, 'cm'))))
+
+plot_crossmap_heatmap <- function(rank_cross, rank_pos = 400) {
+    all <- bind_rows(rank_cross, .id = 'comparison') %>%
+        left_join(selection_present, by = c('gene_name' = 'qseqid', 'comparison' = 'subject')) %>%
+        mutate(comparison = factor(comparison, levels = taxorder),
+               category_cross = ifelse(is.na(presence), category_levels[1], as.character(category_cross)),
+               category_cross = factor(category_cross, levels = category_levels, labels = category_labels)) %>%
+        filter(rank < rank_pos)
+
+    # F. parvula is the reference, never a comparison: its row is painted solid
+    reference_row_y <- as.numeric(factor('Florenciella parvula', levels = taxorder))
+    reference_row <- tibble(ymin = reference_row_y - 0.5, ymax = reference_row_y + 0.5)
+
+    ggplot(all, aes(y = comparison, x = rank)) +
+        geom_rect(data = reference_row, inherit.aes = FALSE, fill = 'firebrick',
+                  aes(ymin = ymin, ymax = ymax, xmin = -Inf, xmax = Inf)) +
+        geom_tile(aes(fill = category_cross)) +
+        scale_fill_manual(values = category_colors, breaks = category_labels[-1],
+                          name = 'Gene present', drop = FALSE) +
+        scale_x_continuous(expand = expansion(mult = c(0, 0))) +
+        scale_y_discrete(drop = FALSE) +
+        theme_minimal(base_size = 11 * text_scale) +
+        xlab('*Florenciella parvula* genes ranked by expression') +
+        theme(axis.text.x = element_blank(),
+              axis.ticks.x = element_blank(),
+              axis.text.y = element_blank(),
+              axis.title.y = element_blank(),
+              axis.title.x = element_markdown(),
+              axis.ticks.y = element_blank(),
+              plot.title = element_markdown(),
+              legend.position = 'bottom',
+              legend.text = element_text(size = 11 * 0.8),
+              plot.margin = margin(l = 2)) +
+        guides(fill = guide_legend(nrow = 2, byrow = TRUE,
+                                   keywidth = unit(1.4, 'cm'),
+                                   theme = theme(legend.key.spacing.x = unit(0.5, 'cm'),
+                                                 legend.key.spacing.y = unit(0.25, 'cm')),
+                                   title.position = 'top'))
+}
+
+crossmap_gg <- plot_crossmap_heatmap(rank_cross, rank_pos = 400) +
+    labs(tag = 'B', title = 'How does this relatedness impacts crossmapping<br>between *Florenciella parvula* and other species?')
+
+crossmap_legend <- cowplot::plot_grid(cowplot::get_legend(crossmap_gg), absent_legend,
+                                      nrow = 1, rel_widths = c(2, 1))
+crossmap_gg <- (crossmap_gg + theme(legend.position = 'none')) /
+    wrap_elements(full = crossmap_legend) + theme(plot.margin = margin(t = 12)) +
+    plot_layout(heights = c(5, 2.6))
+crossmap_gg
+```
+
+The rows are in the order of panel A, and each column is one of the 400 most expressed *F. parvula*
+genes. As expected, crossmapping follows AAI (table below). Most of these genes crossmap heavily with the
+sister species, about a third with RCC1007, and fewer with the SMAGs, whose many white cells partly
+reflect incomplete genomes. The outgroup breaks the pattern. ***P. calceolata* shares large crossmapping
+with about one in ten of the most expressed genes**, more than some SMAGs do, even though it belongs to
+another class (Pelagophyceae). Those genes sit mostly at the very top of the expression ranking (left of
+the heatmap).
+
+```{r crossmap-summary}
+# Share of the 400 most expressed genes with large crossmapping, per species
+bind_rows(rank_cross, .id = 'comparison') %>%
+    filter(rank < 400) %>%
+    group_by(comparison = factor(comparison, levels = taxorder)) %>%
+    summarize(large_crossmapping = mean(category_cross == 'large crossmapping (>50%)', na.rm = TRUE)) %>%
+    mutate(large_crossmapping = scales::percent(large_crossmapping, accuracy = 0.1))
+```
+
+# What crossmapping looks like at the gene level (panel C)
+
+Three genes, one per kind of crossmapping. The plot shows the read coverage along the *F. parvula* gene
+(light blue) over the coverage of its counterpart in the crossmapping species (dark blue), in a single
+sample (`05_coverage_examples.R`). The RCC1587 counterpart of the rank-204 gene aligns on the reverse
+strand (blastn: *F. parvula* 1–1555 = RCC1587 1566–16). Its coverage is therefore mirrored into *F.
+parvula* coordinates (`x -> 1567 - x`) and clipped to the aligned part.
+
+```{r coverage-data}
+coverage <- read_tsv(file.path(fig3_dir, 'coverage_examples.tsv'), show_col_types = FALSE) %>%
+    mutate(flip = example == 'rank204' & species == 'EP00620_Florenciella_sp_RCC1587',
+           from_flipped = 1567 - to,
+           to = ifelse(flip, 1567 - from, to),
+           from = ifelse(flip, from_flipped, from)) %>%
+    filter(!flip | (to > 0 & from < 1555)) %>%
+    mutate(from = ifelse(flip, pmax(from, 0), from), to = ifelse(flip, pmin(to, 1555), to)) %>%
+    select(-flip, -from_flipped)
+
+distinct(coverage, example, species, genename)
+```
+
+```{r coverage-plot}
+#| fig-width: 12
+#| fig-height: 4.5
+parvula_fill <- '#86bbd8'
+crossmap_fill <- '#2f4858'
+
+# Coverage of a F. parvula gene (light) over that of its crossmapping counterpart (dark), if any
+plot_coverage <- function(example_id, title, fill, textcolor) {
+    cov <- filter(coverage, example == example_id)
+    parvula <- filter(cov, species == 'EP00618_Florenciella_parvula')
+    other <- filter(cov, species != 'EP00618_Florenciella_parvula')
+    ggplot(parvula) +
+        (if (nrow(other) > 0)
+             geom_rect(data = other, fill = crossmap_fill, aes(xmin = from, xmax = to, ymin = 0, ymax = coverage))
+         else NULL) +
+        geom_rect(fill = parvula_fill, aes(xmin = from, xmax = to, ymin = 0, ymax = coverage)) +
+        theme_minimal(base_size = 11 * text_scale) +
+        theme(plot.title = element_textbox_simple(size = 10, fill = fill, color = textcolor,
+                                                   padding = margin(7, 6, 7, 6),
+                                                   margin = margin(b = 6)),
+              plot.margin = margin(t = 2, r = 6, b = 6, l = 6)) +
+        labs(x = 'Gene position', y = 'Coverage') +
+        ggtitle(title)
+}
+
+rank11 <- plot_coverage('rank11', '**Large crossmapping, outer group**<br>Calmodulin; ranked #11.',
+                        fill = '#fcffa4ff', textcolor = 'black')
+
+# the RCC1007 coverage is drawn again on top: in this gene it lies above the F. parvula one
+rank238 <- plot_coverage('rank238', '**Large crossmapping, *Florenciella* genus**<br>RPL26; ranked #238.',
+                         fill = '#F98C0AFF', textcolor = 'black') +
+    geom_rect(data = filter(coverage, example == 'rank238', species != 'EP00618_Florenciella_parvula'),
+              fill = crossmap_fill, aes(xmin = from, xmax = to, ymin = 0, ymax = coverage))
+
+# counterpart: Florenciella sp. RCC1587 (sister species)
+rank204 <- plot_coverage('rank204', '**Large crossmapping, sister species**<br>Fatty acid desaturase; ranked #204.',
+                         fill = status_colors[[2]], textcolor = 'white') +
+    annotate(geom = 'text', x = 1555, y = 820, hjust = 1, label = 'Crossmapping species',
+             size = 2.6 * text_scale, fontface = 'bold', color = crossmap_fill) +
+    annotate(geom = 'text', x = 1555, y = 730, hjust = 1, label = 'Florenciella parvula',
+             size = 2.6 * text_scale, fontface = 'bold.italic', color = parvula_fill)
+
+# same order as the rows of panels A and B, top-down: sister species, genus, outer group
+coverage_row <- (rank204 | rank238 | rank11) + plot_layout(axis_titles = 'collect')
+
+panel_C_header <- ggplot() +
+    theme_void(base_size = 11 * text_scale) +
+    labs(title = 'Examples of this crossmapping at the gene level', tag = 'C') +
+    theme(plot.title.position = 'plot',
+          plot.title = element_text(margin = margin(b = 5.5, l = panel_title_indent)))
+panel_C <- (panel_C_header / wrap_elements(full = coverage_row)) + plot_layout(heights = c(0.4, 15))
+panel_C
+```
+
+The three cases look different:
+
+- **Sister species (fatty acid desaturase).** The two coverages almost coincide along the whole gene:
+  nearly every read of the *F. parvula* copy also lands on its RCC1587 counterpart.
+- **Genus (RPL26).** A conserved ribosomal protein. RCC1007 takes a large share of the reads over the
+  core of the gene. Because the same happens with every *Florenciella*, this gene reports on the genus as
+  a whole.
+- **Outgroup (Calmodulin).** The crossmapping species collects far more reads than *F. parvula*, with a
+  peak of about 20,000x over one conserved region. The reads come from many taxa, so the gene maps
+  non-specifically.
+
+# Classifying the genes (panel D)
+
+The crossmapping of each gene with every other species is turned into one class. The rules are applied
+in order, and the first match wins:
+
+| Rule (large crossmapping, > 50%, with...) | Class | Consequence |
+|---|---|---|
+| *Pelagomonas* (outgroup) | To be removed | non-specific mapping: drop the gene |
+| RCC1587 **and** RCC1693 **and** RCC1007 | Established at genus level | expression reflects the genus |
+| RCC1587 | Crossmapping with sister species | expression may mix *F. parvula* and RCC1587 |
+| anything else | Specific to species level | expression reflects *F. parvula* |
+
+```{r classification}
+gene_flags <- crossmapping %>%
+    mutate(category_cross = pool_only_crossmapped(category_cross)) %>%
+    select(comparison, gene_name, category_cross) %>%
+    # 24 genes have several functional annotations (one row each)
+    distinct(.keep_all = TRUE) %>%
+    pivot_wider(names_from = comparison, values_from = category_cross, id_cols = gene_name) %>%
+    group_by(gene_name) %>%
+    summarize(classification = case_when(
+        Pelagomonas == 'large crossmapping (>50%)' ~ status_levels[4],
+        RCC1587 == 'large crossmapping (>50%)' &
+            RCC1693 == 'large crossmapping (>50%)' &
+            RCC1007 == 'large crossmapping (>50%)' ~ status_levels[3],
+        RCC1587 == 'large crossmapping (>50%)' ~ status_levels[2],
+        TRUE ~ status_levels[1])) %>%
+    mutate(classification = factor(classification, levels = status_levels))
+
+class_n <- count(gene_flags, classification) %>% deframe()
+class_n
+```
+
+```{r classification-plot}
+#| fig-width: 5
+#| fig-height: 5
+panel_D <- gene_flags %>%
+    count(classification) %>%
+    ggplot(aes(x = classification, y = n, fill = classification)) +
+    geom_col() +
+    geom_text(aes(label = n), vjust = -0.4, size = 3 * text_scale) +
+    scale_fill_manual(values = status_colors) +
+    labs(x = NULL, y = 'Number of genes', tag = 'D', title = 'Impact in the gene classification?') +
+    theme_minimal(base_size = 11 * text_scale) +
+    theme(legend.position = 'none', axis.text.x = element_text(size = 7 * text_scale),
+          plot.title.position = 'plot') +
+    scale_x_discrete(labels = ~ str_wrap(str_replace_all(.x, '\\s*\n', ' '), 12)) +
+    scale_y_log10(expand = expansion(mult = c(0.05, 0.12)))
+panel_D
+```
+
+Only `r class_n[[4]]` genes crossmap heavily with *P. calceolata*. They are few, but as panel B showed,
+some of them are among the most expressed genes, so leaving them in would inflate the signal.
+`r class_n[[3]]` genes represent **genus-level** patterns: in a sample with more than one *Florenciella*,
+they overestimate the expression of any one species. The vast majority of genes either crossmap with the
+sister species (`r scales::comma(class_n[[2]])`) or are specific to *F. parvula*
+(`r scales::comma(class_n[[1]])`). The genes in the last two classes are the ones we can use for
+species-level questions, provided we know which of the two sister species is actually present. Panels E
+and F address that.
+
+# When is a species really there? (panel E)
+
+Crossmapping means that a transcriptome collects some reads even in samples where the species is absent.
+To decide that a species is truly present, we require a minimum number of expressed genes (TPM > 0). The
+statistics come from `04_expressed_genes_per_sample.R` and pool every metatranscriptomic dataset. For
+*Pelagomonas*, only the paired-end quantification of the Carradec samples is kept, so each sample counts
+once.
+
+```{r breadth-data}
+allspecies <- read_tsv(file.path(fig3_dir, 'allstatistics_florenciella_plus_other.tsv.gz'), show_col_types = FALSE) %>%
+    filter(str_detect(taxon, 'TARA|Florenciella|Pelagomonas')) %>%
+    filter(!(taxon == 'Pelagomonas_calceolata' & dataset == '2012_carradec_tara')) %>%
+    mutate(taxon = factor(shortnames[taxon], levels = taxorder))
+
+totals <- allspecies %>%
+    group_by(taxon) %>%
+    summarize(samples = n(),
+              total_samples_above_1000 = sum(occurrence_genes >= 1000),
+              samples_above_2000 = sum(occurrence_genes >= 2000))
+totals
+```
+
+```{r breadth-plot}
+#| fig-width: 7
+#| fig-height: 6
+panel_E <- allspecies %>%
+    ggplot(aes(x = occurrence_genes, y = taxon, height = after_stat(density))) +
+    geom_vline(xintercept = 1000, linetype = 3, color = 'red') +
+    geom_density_ridges(stat = 'binline', fill = 'grey', color = 'transparent', bins = 30,
+                        scale = 0.95, draw_baseline = FALSE) +
+    geom_text(data = totals,
+              mapping = aes(x = 1100, y = taxon, label = str_c(total_samples_above_1000, ' samples')),
+              hjust = 'inward', nudge_y = -0.3, color = 'red', size = 3.5 * text_scale, inherit.aes = FALSE) +
+    coord_cartesian(xlim = c(100, 20000)) +
+    scale_x_log10(breaks = c(100, 1000, 2000, 5000, 10000)) +
+    scale_y_discrete(labels = display_names) +
+    theme_minimal(base_size = 11 * text_scale) +
+    theme(axis.text.y.left = element_markdown(hjust = 1),
+          plot.title.position = 'plot',
+          plot.title = element_text(margin = margin(b = 5.5, l = panel_title_indent))) +
+    labs(x = 'Number of expressed genes',
+         y = 'Number of samples',
+         tag = 'E',
+         title = str_wrap('When an species expresses enough genes to establish robust patterns?', 50))
+panel_E
+```
+
+```{r breadth-numbers}
+#| echo: false
+flor_totals <- filter(totals, str_detect(taxon, 'Florenciella|RCC'))
+```
+
+For the *Florenciella* transcriptomes, most samples have only a few hundred expressed genes: a few reads
+land on the transcriptome, often through crossmapping. A long tail of samples expresses thousands of
+genes. *Pelagomonas*, the abundant species of Fig 2, is the reverse, with its mode above 10,000 genes. The
+**1,000-gene** threshold (red line) cuts below the bulk of the low-detection samples. A stricter **2,000-gene** threshold is also
+reasonable, and the choice depends on the analysis. Each *Florenciella* transcriptome is detected in
+many samples, but only `r min(flor_totals$total_samples_above_1000)`–`r max(flor_totals$total_samples_above_1000)`
+pass 1,000 genes (*F. parvula*:
+`r flor_totals$total_samples_above_1000[flor_totals$taxon == 'Florenciella parvula']`).
+
+# Telling sister species apart (panel F)
+
+A sample may pass the threshold for two species at once simply because they share reads. If we compare
+the number of expressed genes of two species in the same samples, we can tell which one is really there.
+
+```{r compare-plot}
+#| fig-width: 11
+#| fig-height: 5.5
+specific_compar <- allspecies %>%
+    filter(taxon %in% c('Florenciella parvula', 'Pelagomonas', 'RCC1007', 'RCC1587')) %>%
+    select(-max_TPM, -median_TPM_over_zero) %>%
+    pivot_wider(names_from = taxon, values_from = occurrence_genes, id_cols = c(dataset, sample))
+
+# zoom on the samples with few expressed genes (from), drawn enlarged at (to)
+magnify_from <- c(xmin = 0, xmax = 2000, ymin = 0, ymax = 2000)
+
+plot_species_vs_parvula <- function(species, label, magnify_to) {
+    specific_compar %>%
+        ggplot(aes(.data[[species]], `Florenciella parvula`)) +
+        geom_abline(slope = 1, intercept = 0, linetype = 3, color = 'grey50') +
+        geom_point(alpha = 0.5, na.rm = TRUE, color = 'grey30') +
+        theme_minimal(base_size = 11 * text_scale) +
+        geom_magnify(from = magnify_from, to = magnify_to) +
+        theme(axis.title.x = element_markdown(), axis.title.y = element_markdown()) +
+        ylab('*Florenciella parvula*<br>number of expressed genes') +
+        xlab(str_c(label, '<br>number of expressed genes'))
+}
+
+panel_F_plot <- (plot_species_vs_parvula('RCC1587', '*Florenciella* sp. RCC1587', c(0, 5000, 13000, 20000)) +
+                     plot_species_vs_parvula('RCC1007', '*Florenciella* sp. RCC1007', c(10000, 15000, 10000, 20000)) +
+                     plot_layout(axes = 'collect'))
+panel_F_header <- ggplot() + theme_void(base_size = 11 * text_scale) +
+    labs(title = 'Can we distinguish expression patterns between the species?', tag = 'F')
+panel_F <- (panel_F_header / panel_F_plot) +
+    plot_layout(heights = c(0.4, 15)) &
+    theme(plot.tag = element_text(size = 14 * text_scale, face = 'bold'))
+panel_F
+```
+
+```{r compare-numbers}
+both_present <- function(sp) {
+    specific_compar %>%
+        filter(!is.na(.data[[sp]]), !is.na(`Florenciella parvula`),
+               pmax(.data[[sp]], `Florenciella parvula`) >= 1000) %>%
+        summarize(comparison = sp, samples = n(),
+                  parvula_more_genes = sum(`Florenciella parvula` > .data[[sp]]))
+}
+bind_rows(both_present('RCC1587'), both_present('RCC1007'))
+```
+
+- **Against RCC1587** (left), the points fall above the 1:1 line. In the samples where either species
+  passes 1,000 genes, *F. parvula* almost always expresses more genes than its sister. The reads of these
+  samples come from *F. parvula*, and RCC1587 collects them only through crossmapping.
+- **Against RCC1007** (right), the two clouds are separated: each species dominates a different set of
+  samples. The manuscript notes that the niches differ: *F. parvula* is found at polar latitudes, while
+  RCC1007 is found in the Arabian Sea and the Pacific. In both comparisons, between 1,000 and 2,000 genes
+  (the magnified corner) the two transcriptomes cannot be told apart because of crossmapping, so these
+  samples are hard to analyse.
+
+Crossmapping and gene detection together tell us **which samples carry enough information** for
+ecological questions such as differential expression, and **at which taxonomic rank each gene can be
+trusted**. Two alternatives can correct crossmapping directly:
+
+- **Competitive recruitment**: map the reads to all the transcriptomes at once, so the aligner assigns
+  each read. This is standard in metagenomics, but identical targets just split the reads, and the
+  scoring may disagree with the evolutionary history of the genes.
+- **Per-sample assembly**: in principle this identifies exactly the transcriptomes present, but it is
+  much more costly. It also depends on the assembler separating close relatives.
+
+# Differential expression of *F. parvula* with iron
+
+## Why a dedicated model?
+
+With the genes classified and the samples filtered, we can ask an ecological question: **which *F.
+parvula* genes change their expression between low- and high-iron waters?** This is the same question
+the paper asked for *P. calceolata* (Fig 2). In a metatranscriptome, the expression of a gene changes
+for three reasons:
+
+1. **regulation**, the response we want to measure;
+2. **abundance**: when the species becomes more abundant, every one of its genes collects more reads;
+3. **artefacts**: the compositional nature of sequencing, and biases of the reference transcriptome such
+   as the crossmapping above.
+
+Tools such as DESeq2 assume that the abundance of the organism does not change between samples, which
+is not true across Tara. Instead, we model log ratios (Clausen et al. 2026, fastEmu). Each gene is
+compared with a **denominator** that tracks the abundance of the species. We have no metagenome to give
+that abundance here, so we use a set of housekeeping (HK) genes as the proxy. Fig 4 shows that HK genes
+predict species abundance better than random genes.
+
+## Samples
+
+We take the samples of panel E with ≥ 1,000 expressed *F. parvula* genes, restricted to the Tara Carradec
+dataset, which has the Darwin-model iron at 5 m. Iron is split into two categories at 5e-4.
+
+```{r de-samples}
+selected_samples <- read_tsv(file.path(fig3_dir, 'allstatistics_florenciella_plus_other.tsv.gz'),
+                             show_col_types = FALSE) %>%
+    filter(taxon == 'EP00618_Florenciella_parvula',
+           dataset == '2012_carradec_tara',
+           occurrence_genes >= 1000) %>%
+    pull(sample)
+
+# Raw read counts, not TPM (see below)
+florenciella <- read_tsv(p('quant_alignment', 'Numreads_EP00618_Florenciella_parvula_quant-over_2012_carradec_tara.tsv'),
+                         show_col_types = FALSE) %>%
+    filter(sample %in% selected_samples)
+
+env.df <- read_tara_env() %>%
+    filter(name_downloaded %in% florenciella$sample) %>%
+    distinct(name_downloaded, .keep_all = TRUE) %>%
+    filter(!is.na(iron_darwin_5m)) %>%
+    mutate(iron_darwin_5m = ifelse(iron_darwin_5m > 5e-04, 'high_iron', 'low_iron')) %>%
+    select(name_downloaded, iron_darwin_5m)
+
+florenciella <- filter(florenciella, sample %in% env.df$name_downloaded)
+count(env.df, iron_darwin_5m)
+```
+
+`r length(selected_samples)` Carradec samples pass the 1,000-gene threshold, and `r nrow(florenciella)`
+of them have iron data.
+
+## Genes: putting panel D to work
+
+The gene classification decides which genes enter the model:
+
+- **To be removed** genes (outgroup crossmapping) are dropped.
+- **Genus-level** genes are neither tested nor used in the denominator. They collect reads from every
+  *Florenciella* species, so they track the genus, not *F. parvula*.
+- The **reference set** (denominator) is the HK genes detected in ≥ 50% of the samples. *F. parvula* is
+  not abundant, and many of its HK genes are missing from most samples, so a denominator built on all of
+  them would be mostly zeros.
+- **Tested genes** need more than 10 reads in total and detection in ≥ 25% of the samples. The
+  ferredoxins and flavodoxins are always kept.
+
+The share of zeros in each candidate denominator is shown after the code below.
+
+The model is fed **raw read counts**, not TPM. The TPMs of *F. parvula* are tiny (median non-zero about
+0.065), so the count model of fastEmu would only see the pattern of zeros, and the robust step would fail
+to converge.
+
+```{r de-genes}
+hk_min_prevalence <- 0.5
+gene_min_prevalence <- 0.25
+
+genes_removed <- gene_flags$gene_name[gene_flags$classification == status_levels[4]]
+genes_genus <- gene_flags$gene_name[gene_flags$classification == status_levels[3]]
+
+florenciella <- select(florenciella, -any_of(genes_removed))
+
+# eggNOG annotation joined to the HK gene list (R/housekeeping.R). HK genes are the rows with a `houseg`
+# match, as in the original script.
+annotation <- read_annotation_housekeeping(p('annotation', 'EP00618_Florenciella_parvula.emapper.annotations')) %>%
+    rename(gene_name = `#query`)
+
+counts <- florenciella %>% column_to_rownames('sample') %>% as.matrix()
+prevalence <- colMeans(counts > 0)
+
+allhousekeeping <- annotation %>% filter(!is.na(houseg)) %>% pull(gene_name) %>% intersect(colnames(counts))
+reference_hk <- allhousekeeping[prevalence[allhousekeeping] >= hk_min_prevalence] %>% setdiff(genes_genus)
+
+ferredoxins_and_flavodoxins <- annotation %>%
+    filter(str_detect(Description, '^Ferredoxin$|^Flavodoxin$')) %>%
+    pull(gene_name) %>%
+    intersect(colnames(counts)) %>%
+    setdiff(genes_genus)
+
+selgenes <- names(which(colSums(counts) > 10 & prevalence >= gene_min_prevalence)) %>% setdiff(genes_genus)
+
+Y <- counts[, unique(c(selgenes, reference_hk, ferredoxins_and_flavodoxins))]
+Y <- Y[rowSums(Y) != 0, colSums(Y) != 0]
+
+envcategoric <- env.df %>% column_to_rownames('name_downloaded') %>% .[rownames(Y), , drop = FALSE]
+reference_set <- intersect(reference_hk, colnames(Y))
+
+tibble(step = c('genes removed (outgroup crossmapping)', 'genus-level genes excluded',
+                'housekeeping genes detected', 'reference set (HK, >= 50% of samples)',
+                'genes in the model', 'samples in the model'),
+       n = c(length(genes_removed),
+             length(genes_genus), length(allhousekeeping), length(reference_set), ncol(Y), nrow(Y)))
+```
+
+### All HK genes or the 80-gene reference?
+
+How sparse would the denominator be with all the HK genes, compared with the reference set? Both are
+measured in the `r nrow(counts)` model samples. The table also includes all HK genes without the
+genus-level ones, since those are excluded from the reference anyway.
+
+```{r de-reference-sparsity}
+denominator_stats <- function(set, genes) {
+    X <- counts[, genes, drop = FALSE]
+    tibble(denominator = set,
+           genes = length(genes),
+           zero_fraction = mean(X == 0),
+           median_gene_prevalence = median(colMeans(X > 0)),
+           genes_never_detected = sum(colSums(X) == 0),
+           # share of samples where at least one gene of the set has 0 reads
+           samples_with_any_zero = mean(rowSums(X == 0) > 0),
+           median_reads_per_sample = median(rowSums(X)))
+}
+
+bind_rows(denominator_stats('all HK genes', allhousekeeping),
+          denominator_stats('all HK genes, no genus-level', setdiff(allhousekeeping, genes_genus)),
+          denominator_stats('reference set (HK, >= 50% of samples)', reference_set)) %>%
+    mutate(across(c(zero_fraction, median_gene_prevalence, samples_with_any_zero), ~ scales::percent(.x, 0.1))) %>%
+    knitr::kable(col.names = c('Denominator', 'Genes', 'Zero counts', 'Median gene prevalence',
+                               'Genes never detected', 'Samples with any zero', 'Median reads per sample'))
+```
+
+Where do the HK genes fall? This is the prevalence of every HK gene in the model samples. The reference
+is the genes right of the dashed line, minus the genus-level ones.
+
+```{r de-reference-prevalence}
+#| fig-width: 8
+#| fig-height: 4
+tibble(gene_name = allhousekeeping, prevalence = prevalence[allhousekeeping]) %>%
+    mutate(status = case_when(gene_name %in% genes_genus ~ 'genus-level (excluded)',
+                              gene_name %in% reference_set ~ 'reference set',
+                              TRUE ~ 'below 50% prevalence'),
+           status = factor(status, levels = c('reference set', 'below 50% prevalence', 'genus-level (excluded)'))) %>%
+    ggplot(aes(prevalence, fill = status)) +
+    geom_histogram(binwidth = 0.05, boundary = 0, color = 'white') +
+    geom_vline(xintercept = hk_min_prevalence, linetype = 2) +
+    scale_fill_manual(values = c('reference set' = 'firebrick', 'below 50% prevalence' = 'grey70',
+                                 'genus-level (excluded)' = status_colors[[3]]), name = NULL) +
+    scale_x_continuous(labels = scales::percent) +
+    labs(x = 'Samples where the HK gene is detected', y = 'HK genes') +
+    theme_minimal() +
+    theme(legend.position = 'bottom')
+```
+
+Most HK genes are seen in only a few samples: the median gene is detected in about one sample out of
+five. With all of them, most of the denominator is zeros, and about 30 genes are never detected. The
+80-gene reference reverses this: its median gene is detected in about four samples out of five. It
+still has some zeros, and almost every sample has at least one reference gene with 0 reads. fastEmu
+copes with this, because it does not divide by a per-sample geometric mean: the reference only fixes the
+zero of the estimates. Removing the genus-level genes from all HK genes makes the set sparser
+(62.5% to 68.6% zeros), because they are among the most detected genes. It also cuts the HK reads per sample
+by about two thirds. A large part
+of the HK signal is shared with the rest of the genus.
+
+The original script's note ("all HK genes give a denominator that is ~78% zeros") is not reproduced
+exactly with the current data. Its value lies between the share of zeros with all HK genes in the model
+samples and the share over every Carradec sample.
+
+## The model (fastEmu)
+
+fastEmu fits a log-linear model of each gene's counts on iron. The zero of the estimates is set by the
+reference set: its genes are assumed, on average, not to change. The first fit gives an estimate and a
+confidence interval for every gene. The genes whose interval excludes 0 and whose |estimate| is ≥ 0.4
+then go through the **robust score test**, which stays valid when counts are overdispersed and many are
+zero. The score tests are independent, so they run in parallel chunks that reuse the fitted `B`.
+
+The whole run takes hours, with about 7 GB per worker. By default the chunks below are only shown, and
+the saved results of that run are loaded
+(`scripts/00_data_generation/workflows/01_florenciella_fastemu_iron.R`). Render with
+`-P run_fastemu:true` to rerun them.
+
+```{r de-fastemu}
+#| eval: !expr params$run_fastemu
+# called with :: (attaching fastEmu / radEmu masks dplyr::select)
+categorical_iron <- fastEmu::fastEmuFit(reference_set = reference_set, formula = ~iron_darwin_5m,
+                               data = envcategoric, Y = Y, run_score_tests = FALSE, verbose = TRUE)
+
+# Robust test only for the genes with a clear first-fit effect
+taxa_names <- as_tibble(categorical_iron$coef) %>%
+    filter(lower > 0 | upper < 0, abs(estimate) >= 0.4) %>%
+    pull(category)
+taxa_to_test <- which(colnames(Y) %in% taxa_names)
+
+n_cores <- 6
+chunks <- split(taxa_to_test, cut(seq_along(taxa_to_test), n_cores * 3, labels = FALSE))
+B_first <- categorical_iron$B
+coef_first <- as_tibble(categorical_iron$coef)
+rm(categorical_iron); invisible(gc())
+
+robust_chunks <- parallel::mclapply(chunks, function(js) {
+    fit <- fastEmu::fastEmuFit(formula = ~iron_darwin_5m, data = envcategoric, Y = Y,
+                      reference_set = reference_set, B = B_first,
+                      test_kj = data.frame(k = 2, j = js), verbose = FALSE)
+    as_tibble(fit$coef) %>% filter(!is.na(pval)) %>% select(category, score_stat, pval)
+}, mc.cores = n_cores, mc.preschedule = FALSE)
+
+de_coef <- coef_first %>%
+    select(-any_of(c('score_stat', 'pval'))) %>%
+    left_join(bind_rows(robust_chunks), by = 'category') %>%
+    mutate(reference_gene = category %in% reference_set, prevalence = prevalence[category])
+```
+
+```{r de-load}
+#| eval: !expr '!params$run_fastemu'
+de_coef <- read_tsv(p('intermediate', 'workflows', 'florenciella_de',
+                      'fastemu_categorical_robust_coeffs_florenciella.tsv'), show_col_types = FALSE)
+```
+
+```{r de-overview}
+tibble(genes_in_model = nrow(de_coef),
+       reference_genes = sum(de_coef$reference_gene),
+       robust_tested = sum(!is.na(de_coef$pval)),
+       p_le_0.01 = sum(de_coef$pval <= 0.01, na.rm = TRUE))
+```
+
+## Results
+
+The fastEmu coefficient is the natural-log fold change of **low** versus **high** iron. Its sign is
+flipped so that a positive value means *higher expression when iron is high*, and the values are
+converted to log2. Each gene keeps its class from panel D. Genes with no crossmapping record were never
+flagged, so they count as species-specific.
+
+```{r de-results}
+de <- de_coef %>%
+    left_join(select(annotation, gene_name, Description, Preferred_name, PFAMs),
+              by = c('category' = 'gene_name')) %>%
+    left_join(gene_flags, by = c('category' = 'gene_name')) %>%
+    mutate(classification = replace_na(as.character(classification), status_levels[1]),
+           classification = factor(classification, levels = status_levels[1:3])) %>%
+    # positive = up with high iron, in log2
+    # (the flip swaps the interval bounds)
+    mutate(estimate = -estimate / log(2),
+           lower_flipped = -upper / log(2),
+           upper = -lower / log(2),
+           lower = lower_flipped) %>%
+    select(-lower_flipped) %>%
+    mutate(relationship_nutrients = ifelse(estimate > 0, 'upregulated', 'downregulated'))
+
+de_sig <- filter(de, !is.na(pval), pval <= 0.01)
+
+class_counts <- de_sig %>%
+    count(classification, relationship_nutrients) %>%
+    pivot_wider(names_from = relationship_nutrients, values_from = n, values_fill = 0)
+class_counts
+```
+
+```{r de-plot}
+#| fig-width: 12
+#| fig-height: 8.5
+class_colors <- status_colors[1:3]
+
+updown_counts <- de_sig %>%
+    count(relationship_nutrients) %>%
+    mutate(x = ifelse(relationship_nutrients == 'upregulated', 1, -0.5),
+           y = ifelse(relationship_nutrients == 'upregulated', 1.4, 1.5),
+           color = ifelse(relationship_nutrients == 'upregulated', 'orange', 'dodgerblue'))
+
+class_labels <- class_counts %>%
+    mutate(label = str_c(str_squish(classification),
+                         ' (down ', coalesce(downregulated, 0L),
+                         ' / up ', coalesce(upregulated, 0L), ')')) %>%
+    select(classification, label) %>%
+    deframe()
+
+set.seed(1)
+up_down_plot <- de_sig %>%
+    ggplot() +
+    geom_vline(xintercept = 0, linetype = 2) +
+    geom_violin(aes(y = 1, x = estimate, group = relationship_nutrients, fill = relationship_nutrients),
+                alpha = 0.4, position = 'identity', show.legend = FALSE) +
+    geom_pointrange(aes(y = 1, x = estimate, xmin = lower, xmax = upper, color = classification),
+                    position = position_jitter(height = 0.1), alpha = 0.4, size = 0.2) +
+    geom_text(data = updown_counts, aes(x = x, y = y, label = n),
+              color = updown_counts$color, size = 6) +
+    coord_cartesian(xlim = c(-3.5, 3.5)) +
+    scale_fill_manual(values = c(downregulated = 'dodgerblue', upregulated = 'orange')) +
+    scale_color_manual(values = class_colors, labels = class_labels,
+                       name = 'Gene classification', drop = TRUE) +
+    guides(color = guide_legend(override.aes = list(alpha = 1, size = 0.6), ncol = 1)) +
+    theme_minimal() +
+    theme(axis.title.y = element_blank(), axis.text.y = element_blank(), axis.ticks.y = element_blank(),
+          legend.position = 'right') +
+    xlab('Log2 fold change over iron presence') +
+    ggtitle(bquote(italic('Florenciella parvula') ~ 'differentially expressed genes'))
+
+# Iron-related markers, shown regardless of significance (non-significant ones get their p-value)
+selected_df <- de %>%
+    filter(!is.na(pval)) %>%
+    mutate(label_sel = case_when(
+        str_detect(PFAMs, 'Flavodoxin_1') ~ 'Flavodoxin',
+        str_detect(PFAMs, 'Fer2') ~ 'Ferredoxin',
+        str_detect(str_c(Description, Preferred_name, sep = ' '), '(?i)ISIP|iron starvation') ~ 'ISIP',
+        TRUE ~ 'nolabel')) %>%
+    filter(label_sel != 'nolabel') %>%
+    mutate(label_sel = ifelse(pval > 0.01, str_c(label_sel, ' (p=', signif(pval, 2), ')'), label_sel)) %>%
+    arrange(label_sel, estimate) %>%
+    mutate(pos = row_number())
+
+selected <- selected_df %>%
+    ggplot(aes(y = pos)) +
+    geom_vline(xintercept = 0, linetype = 2) +
+    geom_pointrange(aes(x = estimate, xmin = lower, xmax = upper, color = classification),
+                    show.legend = FALSE) +
+    geom_text(aes(label = label_sel, x = estimate), nudge_y = 0.4, size = 3) +
+    scale_color_manual(values = class_colors) +
+    coord_cartesian(xlim = c(-3.5, 3.5), clip = 'off') +
+    theme_minimal() +
+    theme(axis.title.y = element_blank(), axis.text.y = element_blank(), axis.ticks.y = element_blank()) +
+    xlab('Log2 fold change over iron presence') +
+    ggtitle('Specific cases')
+
+# Diagnostic: does the estimate simply follow how often the gene is detected?
+tested_all <- de %>% filter(!is.na(pval)) %>% mutate(significant = pval <= 0.01)
+rho <- cor(tested_all$estimate, tested_all$prevalence, method = 'spearman')
+
+prevalence_plot <- tested_all %>%
+    ggplot(aes(x = prevalence, y = estimate)) +
+    geom_hline(yintercept = 0, linetype = 2) +
+    geom_point(data = ~ filter(.x, !significant), color = 'grey75', size = 0.6, alpha = 0.6) +
+    geom_point(data = ~ filter(.x, significant), aes(color = classification),
+               size = 0.8, alpha = 0.6, show.legend = FALSE) +
+    geom_smooth(method = 'loess', formula = y ~ x, color = 'black', linewidth = 0.6, se = FALSE) +
+    annotate('text', x = 1, y = Inf, hjust = 1, vjust = 1.5, size = 3,
+             label = sprintf('Spearman rho = %.2f', rho)) +
+    scale_color_manual(values = class_colors) +
+    scale_x_continuous(labels = scales::percent) +
+    coord_cartesian(ylim = c(-3.5, 3.5)) +
+    theme_minimal() +
+    labs(x = 'Samples where the gene is detected', y = 'Log2 fold change over iron presence',
+         title = 'Estimate vs. gene detection', subtitle = 'grey: tested, p > 0.01')
+
+up_down_plot /
+    (selected | prevalence_plot) +
+    plot_layout(guides = 'collect', heights = c(0.75, 0.6)) +
+    plot_annotation(tag_levels = 'A',
+                    caption = str_c('fastEmu on read counts; reference = housekeeping genes detected in >= 50% ',
+                                    'of samples, genus-level genes excluded. Robust score test, p <= 0.01.'))
+```
+
+```{r de-numbers}
+#| echo: false
+n_up <- sum(de_sig$relationship_nutrients == 'upregulated')
+n_down <- sum(de_sig$relationship_nutrients == 'downregulated')
+```
+
+Of the `r sum(!is.na(de$pval))` genes that reached the robust test, `r nrow(de_sig)` have p ≤ 0.01:
+`r n_down` with lower expression when iron is high and `r n_up` with higher expression (panel A). The
+p-values are not corrected for multiple testing. Panel B places the classic iron markers (flavodoxins,
+ferredoxins and ISIPs) on the same scale. Flavodoxin replaces the iron-containing ferredoxin under iron
+limitation, so a flavodoxin that responds to iron should fall below zero (more expressed at low iron),
+and a ferredoxin above zero. The markers behave as expected:
+
+```{r de-markers}
+selected_df %>% select(label_sel, category, classification, estimate, lower, upper, pval)
+```
+
+Most of the significant genes belong to the "crossmapping with sister species" class
+(`r paste(class_counts$classification %>% str_squish(), collapse = ' / ')`:
+`r paste(class_counts$downregulated + class_counts$upregulated, collapse = ' / ')` genes). Their reads
+may come from RCC1587 as well, but panel F shows that, in the samples that pass the threshold, *F.
+parvula* is the species expressing more genes.
+
+Panel C is the caveat. Low-iron samples detect more *F. parvula* genes. The estimate therefore tends to
+follow how often a gene is detected (Spearman rho = `r sprintf('%.2f', rho)`): rarely detected genes
+look "down with high iron" partly because they are only seen in the low-iron samples. Part of the signal
+may reflect where *F. parvula* is abundant and well sampled, rather than regulation. With only
+`r nrow(Y)` samples, the species-level results should be read as hypotheses to check, for instance with
+the iron markers or with a continuous iron model.
+
+## Take-home
+
+1. **Relatedness (A) predicts crossmapping (B)**, except for a few conserved, highly expressed genes that
+   also attract reads from distant taxa (C). These are removed (D).
+2. **Each gene has a taxonomic resolution** (D). Genus-level genes measure the genus and must stay out of
+   species-level models, both as tested genes and as the denominator.
+3. **Sample selection matters as much as gene selection** (E, F). A gene-detection threshold, plus a
+   comparison with the sister transcriptomes, decides where *F. parvula* is truly present.
+4. Only after these filters can a compositional model such as **fastEmu with a housekeeping
+   denominator** test regulation. Diagnostics like the estimate-vs-detection plot remain necessary.
+
+```{r session}
+#| code-fold: true
+sessionInfo()
+```

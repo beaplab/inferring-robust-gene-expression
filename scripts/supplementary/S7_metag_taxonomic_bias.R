@@ -1,22 +1,22 @@
-# Supplementary Figure S6: the MATOU metagenome under-represents dinoflagellates.
+# Supplementary Figure S7: the MATOU metagenome under-represents dinoflagellates.
 #   A. log2 ratio between the share of each lineage in housekeeping (HK) gene metaG and its share in HK
 #      metaT: median (dot) and IQR (bar) over the paired Tara samples where the lineage is > 1% of the HK
 #      metaT (448 pairs; Metazoa excluded). 0: same share; -2: 4x under-represented in metaG.
 #   B. fraction of the HK unigene x sample pairs with metaT that have any metaG, by metaT quintile;
 #      Dinoflagellata, diatoms, Haptophyta and Pelagophyceae highlighted, other lineages in grey.
 #
-# Input:  data/intermediate/supplementary/S6/{hk_lineage_shares.tsv.gz, hk_detection.tsv}
-#         (scripts/00_data_generation/supplementary/S6/01_metag_taxonomic_bias.R)
+# Input:  data/intermediate/supplementary/S7/{hk_lineage_shares.tsv.gz, hk_detection.tsv}
+#         (scripts/00_data_generation/supplementary/S7/01_metag_taxonomic_bias.R)
 # Original: gene_explorer scripts/figures/metag_taxonomic_bias.R. There, a per size fraction heatmap and a
 #   Flavodoxin / SIT / NRT2 detection panel were also built but left out of the figure; they are not
-#   drawn here (their numbers are in the S6 tables).
+#   drawn here (their numbers are in the S7 tables).
 # Run time: seconds.
-# Output: results/figures/supplementary/S6_metag_taxonomic_bias.{pdf,png}
+# Output: results/figures/supplementary/S7_metag_taxonomic_bias.{pdf,png}
 
 source('R/load.R')
 library(patchwork)
 
-indir <- p('intermediate', 'supplementary', 'S6')
+indir <- p('intermediate', 'supplementary', 'S7')
 
 # Palette: diverging red (under-represented in metaG) <-> blue (over), grey midpoint; fixed colours for
 # the highlighted lineages; grey for context
@@ -86,4 +86,4 @@ fig <- pA + pB + plot_layout(widths = c(1.15, 1)) +
                                   plot.subtitle = element_text(size = 9, colour = ink2)))
 
 dir.create(p('figures', 'supplementary'), showWarnings = FALSE)
-save_figure(fig, 'supplementary/S6_metag_taxonomic_bias', width = 12, height = 6, dpi = 200, pdf_device = cairo_pdf)
+save_figure(fig, 'supplementary/S7_metag_taxonomic_bias', width = 12, height = 6, dpi = 200, pdf_device = cairo_pdf)

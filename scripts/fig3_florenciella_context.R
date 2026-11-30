@@ -4,7 +4,8 @@
 #      SMAGs and Pelagomonas calceolata (outgroup); dendrogram = average-linkage clustering on 1 - AAI,
 #      branches coloured by the gene classification of panel D that each species drives
 #   B: crossmapping of the 400 most expressed F. parvula genes with every other species
-#   C: coverage of three example genes (Calmodulin, RPL26, RplB), F. parvula vs crossmapping species
+#   C: coverage of three example genes (fatty acid desaturase, RPL26, Calmodulin), F. parvula vs
+#      crossmapping species
 #   D: classification of the F. parvula genes by their crossmapping
 #   E: number of expressed genes per sample and species (Tara, Carradec et al. 2022); red: samples with
 #      >= 1000 expressed genes
@@ -62,7 +63,7 @@ display_names <- c(
 )
 
 # Gene classification of panel D, also used for the dendrogram of panel A
-status_levels <- c('Specific of\nspecies level', 'Crossmapping with \nsister species',
+status_levels <- c('Specific to\nspecies level', 'Crossmapping with \nsister species',
                    'Established at\ngenus level', 'To be removed')
 status_colors <- setNames(inferno(5)[2:5], status_levels)
 species_status <- c(
@@ -102,9 +103,13 @@ anidf <- rename_with(anidf, ~ shortnames[.x])
 ani_mat <- as.matrix(anidf)
 rownames(ani_mat) <- colnames(ani_mat)
 
-# Species order shared by panels A and B: average-linkage clustering of 1 - AAI, so the dendrogram
-# next to panel A is a crossing-free picture of the row order
+# Species order shared by panels A, B and E: average-linkage clustering of 1 - AAI, so the dendrogram
+# next to panel A is a crossing-free picture of the row order. The branches are rotated (the tree does
+# not change) so that at every node the branch closer to F. parvula (higher AAI) goes up: F. parvula
+# on top, then the sister species, the genus-level ones and Pelagomonas at the bottom.
 species_hc <- hclust(as.dist(1 - ani_mat), method = 'average')
+species_hc <- as.hclust(reorder(as.dendrogram(species_hc),
+                                wts = ani_mat[, 'Florenciella parvula'], agglo.FUN = max))
 taxorder <- species_hc$labels[species_hc$order]
 
 florenciella_tpm <- read_tsv(p('quant_alignment', 'TPM_EP00618_Florenciella_parvula_quant-over_2012_carradec_tara.tsv'),
@@ -127,12 +132,29 @@ selection_present <- read_tsv(file.path(fig3_dir, 'blast_Florenciella_allgenomes
     distinct(subject, qseqid) %>%
     mutate(presence = 'yes')
 
-# Expressed genes (TPM > 0) per sample, species and dataset
+# Expressed genes (TPM > 0) per sample, species and dataset. Pelagomonas was quantified twice over the
+# Carradec samples (single-end and paired-end tables, the same 336 samples + 6 only paired-end): only
+# the paired-end one is kept (as in Fig 2), so each sample counts once
 allspecies <- read_tsv(file.path(fig3_dir, 'allstatistics_florenciella_plus_other.tsv.gz'), show_col_types = FALSE) %>%
     filter(str_detect(taxon, 'TARA|Florenciella|Pelagomonas')) %>%
+    filter(!(taxon == 'Pelagomonas_calceolata' & dataset == '2012_carradec_tara')) %>%
     mutate(taxon = factor(shortnames[taxon], levels = taxorder))
 
-coverage <- read_tsv(file.path(fig3_dir, 'coverage_examples.tsv'), show_col_types = FALSE)
+# The RCC1587 counterpart of rank 204 aligns on the reverse strand (blastn: F. parvula 1-1555 =
+# RCC1587 1566-16): its coverage is put in F. parvula coordinates (x -> 1567 - x), and clipped to the
+# aligned part, so the two overlap
+coverage <- read_tsv(file.path(fig3_dir, 'coverage_examples.tsv'), show_col_types = FALSE) %>%
+    mutate(flip = example == 'rank204' & species == 'EP00620_Florenciella_sp_RCC1587',
+           from_flipped = 1567 - to,
+           to = ifelse(flip, 1567 - from, to),
+           from = ifelse(flip, from_flipped, from)) %>%
+    filter(!flip | (to > 0 & from < 1555)) %>%
+    mutate(from = ifelse(flip, pmax(from, 0), from), to = ifelse(flip, pmin(to, 1555), to)) %>%
+    select(-flip, -from_flipped)
+
+# Text size of the whole figure: themes at base size 14 (ggplot default 11), and every fixed text size
+# below multiplied by the same factor
+text_scale <- 14 / 11
 
 # Panel A: AAI heatmap + dendrogram ---------------------------------------------
 
@@ -140,7 +162,8 @@ ani_long <- anidf %>%
     mutate(genomes = colnames(.)) %>%
     pivot_longer(names_to = 'genomes2', values_to = 'ani', cols = -genomes) %>%
     mutate(genomes = factor(genomes, levels = taxorder),
-           genomes2 = factor(genomes2, levels = taxorder),
+           # columns in the row order read top-down, so the diagonal runs top-left to bottom-right
+           genomes2 = factor(genomes2, levels = rev(taxorder)),
            textcolor = ifelse(ani > 0.75, 'white', 'black'))
 
 ani_heatmap_gg <- ggplot(ani_long, aes(x = genomes2, y = genomes)) +
@@ -153,7 +176,7 @@ ani_heatmap_gg <- ggplot(ani_long, aes(x = genomes2, y = genomes)) +
     labs(caption = 'TARAARC108, TARAMED95 and TARASOC28 are partial SMAG genomes.',
          # wrapped: patchwork clips text to its own viewport
          title = str_wrap('What is the overall genomic relatedness of the species?', 40)) +
-    theme_minimal() +
+    theme_minimal(base_size = 11 * text_scale) +
     theme(axis.text.x = element_blank(),
           axis.ticks.x = element_blank(),
           axis.text.y.right = element_markdown(hjust = 1),
@@ -161,7 +184,7 @@ ani_heatmap_gg <- ggplot(ani_long, aes(x = genomes2, y = genomes)) +
           panel.grid = element_blank(),
           legend.position = 'bottom',
           plot.margin = margin(r = 6, t = 6),
-          plot.caption = element_text(hjust = 0, size = 8, color = 'grey30', margin = margin(t = 2)))
+          plot.caption = element_text(hjust = 0, size = 8 * text_scale, color = 'grey30', margin = margin(t = 2)))
 
 # Segments of a dendrogram (hclust) with the leaves at leaf_x. A branch keeps the group colour of its
 # leaves while they all share it, and is black (NA) above where groups merge.
@@ -210,7 +233,7 @@ dendro_gg <- ggplot(dendro_segments) +
     scale_y_reverse(expand = expansion(mult = c(0.02, 0.05))) +
     coord_flip(clip = 'off') +
     labs(tag = 'A') +
-    theme_void() +
+    theme_void(base_size = 11 * text_scale) +
     theme(plot.margin = margin(r = 2, t = 6, b = 6))
 
 ani_row <- (dendro_gg | ani_heatmap_gg) + plot_layout(widths = c(0.4, 5))
@@ -219,7 +242,7 @@ ani_row <- (dendro_gg | ani_heatmap_gg) + plot_layout(widths = c(0.4, 5))
 ani_legend <- cowplot::get_legend(ani_heatmap_gg)
 ani_gg <- (ani_row & theme(legend.position = 'none')) /
     wrap_elements(full = ani_legend) +
-    plot_layout(heights = c(5, 2))
+    plot_layout(heights = c(5, 2.6))
 
 # Panel B: crossmapping of the most expressed genes ----------------------------
 
@@ -237,7 +260,7 @@ rank_cross <- map(comparisons, rank_crossmapping)
 
 # 'gene absent' (no BLAST hit in the other species) is white, the four crossmapping categories a ramp
 category_levels <- c('gene absent // no correspondence in genome', crossmap_levels)
-category_labels <- c('gene absent\n(no correspondence\nin genome)', str_wrap(crossmap_levels, 15))
+category_labels <- c('gene absent\n(no correspondence\nin genome)', str_wrap(crossmap_levels, 22))
 category_colors <- setNames(c('white', colorRampPalette(c('#E8C4C4', 'firebrick'))(4)), category_labels)
 
 # The legend is split in two: 'gene absent' on its own (white key with a grey border) and the four
@@ -246,8 +269,8 @@ absent_legend <- cowplot::get_legend(
     ggplot(tibble(x = 1, y = 1, f = category_labels[1]), aes(x, y, fill = f)) +
         geom_tile(color = 'grey50', linewidth = 0.5) +
         scale_fill_manual(values = category_colors, name = NULL) +
-        theme_minimal() +
-        theme(legend.position = 'bottom') +
+        theme_minimal(base_size = 11 * text_scale) +
+        theme(legend.position = 'bottom', legend.text = element_text(size = 11 * 0.8)) +
         guides(fill = guide_legend(keywidth = unit(1.4, 'cm'))))
 
 plot_crossmap_heatmap <- function(rank_cross, rank_pos = 400) {
@@ -270,7 +293,7 @@ plot_crossmap_heatmap <- function(rank_cross, rank_pos = 400) {
                           name = 'Gene present', drop = FALSE) +
         scale_x_continuous(expand = expansion(mult = c(0, 0))) +
         scale_y_discrete(drop = FALSE) +
-        theme_minimal() +
+        theme_minimal(base_size = 11 * text_scale) +
         xlab('*Florenciella parvula* genes ranked by expression') +
         theme(axis.text.x = element_blank(),
               axis.ticks.x = element_blank(),
@@ -280,6 +303,8 @@ plot_crossmap_heatmap <- function(rank_cross, rank_pos = 400) {
               axis.ticks.y = element_blank(),
               plot.title = element_markdown(),
               legend.position = 'bottom',
+              # legend labels at the unscaled size (theme_minimal: 0.8 of base size 11)
+              legend.text = element_text(size = 11 * 0.8),
               plot.margin = margin(l = 2)) +
         guides(fill = guide_legend(nrow = 2, byrow = TRUE,
                                    keywidth = unit(1.4, 'cm'),
@@ -289,14 +314,14 @@ plot_crossmap_heatmap <- function(rank_cross, rank_pos = 400) {
 }
 
 crossmap_gg <- plot_crossmap_heatmap(rank_cross, rank_pos = 400) +
-    labs(tag = 'B', title = 'How does this relatedness impacts crossmapping between *Florenciella parvula* and<br>other species?')
+    labs(tag = 'B', title = 'How does this relatedness impacts crossmapping<br>between *Florenciella parvula* and other species?')
 
 # legend in its own row, with the same height ratio as panel A, so both heatmaps stay top-aligned
 crossmap_legend <- cowplot::plot_grid(cowplot::get_legend(crossmap_gg), absent_legend,
                                       nrow = 1, rel_widths = c(2, 1))
 crossmap_gg <- (crossmap_gg + theme(legend.position = 'none')) /
-    wrap_elements(full = crossmap_legend) +
-    plot_layout(heights = c(5, 2))
+    wrap_elements(full = crossmap_legend) + theme(plot.margin = margin(t = 12)) +
+    plot_layout(heights = c(5, 2.6))
 
 # Panel C: coverage of three example genes ----------------------------------------
 
@@ -313,36 +338,39 @@ plot_coverage <- function(example_id, title, fill, textcolor) {
              geom_rect(data = other, fill = crossmap_fill, aes(xmin = from, xmax = to, ymin = 0, ymax = coverage))
          else NULL) +
         geom_rect(fill = parvula_fill, aes(xmin = from, xmax = to, ymin = 0, ymax = coverage)) +
-        theme_minimal() +
-        theme(plot.title = element_textbox_simple(size = 9, fill = fill, color = textcolor,
-                                                   padding = margin(4, 4, 4, 4),
+        theme_minimal(base_size = 11 * text_scale) +
+        theme(plot.title = element_textbox_simple(size = 10, fill = fill, color = textcolor,
+                                                   padding = margin(7, 6, 7, 6),
                                                    margin = margin(b = 6)),
-              plot.margin = margin(t = 14, r = 6, b = 6, l = 6)) +
+              plot.margin = margin(t = 2, r = 6, b = 6, l = 6)) +
         labs(x = 'Gene position', y = 'Coverage') +
         ggtitle(title)
 }
 
 rank11 <- plot_coverage('rank11', '**Large crossmapping, outer group**<br>Calmodulin; ranked #11.',
-                        fill = '#fcffa4ff', textcolor = 'black') +
-    annotate(geom = 'label', y = 13000, x = 500, label = 'Crossmapping species',
-             size = 4, fill = crossmap_fill, color = 'white') +
-    annotate(geom = 'label', y = 10000, x = 500, label = 'Florenciella parvula',
-             size = 4, fontface = 'italic', fill = parvula_fill, color = 'white')
+                        fill = '#fcffa4ff', textcolor = 'black')
 
 # the RCC1007 coverage is drawn again on top: in this gene it lies above the F. parvula one
-rank238 <- plot_coverage('rank238', '**Large crossmapping, within *Florenciella* genus**<br>RPL26; ranked #238.',
+rank238 <- plot_coverage('rank238', '**Large crossmapping, *Florenciella* genus**<br>RPL26; ranked #238.',
                          fill = '#F98C0AFF', textcolor = 'black') +
     geom_rect(data = filter(coverage, example == 'rank238', species != 'EP00618_Florenciella_parvula'),
               fill = crossmap_fill, aes(xmin = from, xmax = to, ymin = 0, ymax = coverage))
 
-rank22 <- plot_coverage('rank22', '**No crossmapping**<br>RplB; ranked #22.',
-                        fill = '#56106eff', textcolor = 'white')
+# counterpart: Florenciella sp. RCC1587 (sister species)
+rank204 <- plot_coverage('rank204', '**Large crossmapping, sister species**<br>Fatty acid desaturase; ranked #204.',
+                        fill = status_colors[[2]], textcolor = 'white') +
+    # key for the two fills, top right (the highest peaks are on the left of the gene)
+    annotate(geom = 'text', x = 1555, y = 820, hjust = 1, label = 'Crossmapping species',
+             size = 2.6 * text_scale, fontface = 'bold', color = crossmap_fill) +
+    annotate(geom = 'text', x = 1555, y = 730, hjust = 1, label = 'Florenciella parvula',
+             size = 2.6 * text_scale, fontface = 'bold.italic', color = parvula_fill)
 
-coverage_row <- (rank11 | rank238 | rank22) + plot_layout(axis_titles = 'collect')
+# same order as the rows of panels A and B, top-down: sister species, genus, outer group
+coverage_row <- (rank204 | rank238 | rank11) + plot_layout(axis_titles = 'collect')
 
 # header plot carrying the tag and title above the wrapped row
 panel_C_header <- ggplot() +
-    theme_void() +
+    theme_void(base_size = 11 * text_scale) +
     labs(title = 'Examples of this crossmapping at the gene level', tag = 'C') +
     theme(plot.title.position = 'plot',
           plot.title = element_text(margin = margin(b = 5.5, l = panel_title_indent)))
@@ -375,12 +403,15 @@ panel_D <- gene_flags %>%
     count(classification) %>%
     ggplot(aes(x = classification, y = n, fill = classification)) +
     geom_col() +
-    geom_text(aes(label = n), vjust = -0.4, size = 3) +
+    geom_text(aes(label = n), vjust = -0.4, size = 3 * text_scale) +
     scale_fill_manual(values = status_colors) +
-    labs(x = NULL, y = 'Number of genes', tag = 'D', title = 'Impact in the gene classifcation?') +
-    theme_minimal() +
-    theme(legend.position = 'none', axis.text.x = element_text(size = 8)) +
-    scale_y_log10()
+    labs(x = NULL, y = 'Number of genes', tag = 'D', title = 'Impact in the gene classification?') +
+    theme_minimal(base_size = 11 * text_scale) +
+    theme(legend.position = 'none', axis.text.x = element_text(size = 7 * text_scale),
+          plot.title.position = 'plot') +
+    scale_x_discrete(labels = ~ str_wrap(str_replace_all(.x, '\\s*\n', ' '), 12)) +
+    # headroom for the counts above the bars
+    scale_y_log10(expand = expansion(mult = c(0.05, 0.12)))
 
 # Panel E: expressed genes per sample -------------------------------------------------
 
@@ -395,11 +426,11 @@ panel_E <- allspecies %>%
                         scale = 0.95, draw_baseline = FALSE) +
     geom_text(data = totals,
               mapping = aes(x = 1100, y = taxon, label = str_c(total_samples_above_1000, ' samples')),
-              hjust = 'inward', nudge_y = -0.3, color = 'red', size = 3.5, inherit.aes = FALSE) +
+              hjust = 'inward', nudge_y = -0.3, color = 'red', size = 3.5 * text_scale, inherit.aes = FALSE) +
     coord_cartesian(xlim = c(100, 20000)) +
     scale_x_log10(breaks = c(100, 1000, 2000, 5000, 10000)) +
     scale_y_discrete(labels = display_names) +
-    theme_minimal() +
+    theme_minimal(base_size = 11 * text_scale) +
     theme(axis.text.y.left = element_markdown(hjust = 1),
           plot.title.position = 'plot',
           plot.title = element_text(margin = margin(b = 5.5, l = panel_title_indent))) +
@@ -423,7 +454,7 @@ plot_species_vs_parvula <- function(species, label, magnify_to) {
         ggplot(aes(.data[[species]], `Florenciella parvula`)) +
         geom_abline(slope = 1, intercept = 0, linetype = 3, color = 'grey50') +
         geom_point(alpha = 0.5, na.rm = TRUE, color = 'grey30') +
-        theme_minimal() +
+        theme_minimal(base_size = 11 * text_scale) +
         geom_magnify(from = magnify_from, to = magnify_to) +
         theme(axis.title.x = element_markdown(), axis.title.y = element_markdown()) +
         ylab('*Florenciella parvula*<br>number of expressed genes') +
@@ -433,11 +464,11 @@ plot_species_vs_parvula <- function(species, label, magnify_to) {
 panel_F_plot <- (plot_species_vs_parvula('RCC1587', '*Florenciella* sp. RCC1587', c(0, 5000, 13000, 20000)) +
                      plot_species_vs_parvula('RCC1007', '*Florenciella* sp. RCC1007', c(10000, 15000, 10000, 20000)) +
                      plot_layout(axes = 'collect'))
-panel_F_header <- ggplot() + theme_void() +
+panel_F_header <- ggplot() + theme_void(base_size = 11 * text_scale) +
     labs(title = 'Can we distinguish expression patterns between the species?', tag = 'F')
 panel_F <- (panel_F_header / panel_F_plot) +
     plot_layout(heights = c(0.4, 15)) &
-    theme(plot.tag = element_text(size = 14, face = 'bold'))
+    theme(plot.tag = element_text(size = 14 * text_scale, face = 'bold'))
 
 # Assemble ----------------------------------------------------------------------------
 # Top row wrapped so that its panels only align with each other (A with B), not with the long y axis
@@ -445,12 +476,12 @@ panel_F <- (panel_F_header / panel_F_plot) +
 
 top_row <- wrap_elements(full = (ani_gg | crossmap_gg) +
                              plot_layout(widths = c(1.2, 1.9)) &
-                             theme(plot.tag = element_text(size = 14, face = 'bold')))
+                             theme(plot.tag = element_text(size = 14 * text_scale, face = 'bold')))
 bottom_row <- (panel_C | panel_D) + plot_layout(widths = c(3, 1.3))
 breadth_row <- (panel_E | panel_F) + plot_layout(widths = c(1, 2))
 
 figure <- (top_row / bottom_row / breadth_row) +
     plot_layout(heights = c(2, 1.3, 1.6)) &
-    theme(plot.tag = element_text(size = 14, face = 'bold'))
+    theme(plot.tag = element_text(size = 14 * text_scale, face = 'bold'))
 
-save_figure(figure, 'fig3_florenciella_context', width = 16, height = 13)
+save_figure(figure, 'fig3_florenciella_context', width = 16, height = 14)

@@ -151,9 +151,17 @@ robust_test <- function(which_reference) {
         stopifnot(identical(new$category, previous$category),
                   identical(new$reference_category, previous$reference_category))
         message('largest estimate difference to the previous table: ', signif(max(abs(new$estimate - previous$estimate)), 2))
-        previous %>%
-            rows_update(new %>% filter(category %in% genes) %>% select(category, score_stat, pval), by = 'category') %>%
-            write_tsv(coef_file)
+        # only the score_stat and pval fields of the tested genes change; the other lines are kept as text,
+        # so their numbers are not reformatted
+        lines <- read_lines(coef_file)
+        fields_changed <- match(c('score_stat', 'pval'), names(previous))
+        for (gene in genes) {
+            i <- match(gene, previous$category)
+            fields <- str_split(lines[i + 1], '\t')[[1]]
+            fields[fields_changed] <- str_split(str_trim(format_tsv(new[i, c('score_stat', 'pval')], col_names = FALSE)), '\t')[[1]]
+            lines[i + 1] <- str_c(fields, collapse = '\t')
+        }
+        write_lines(lines, coef_file)
     }
 }
 robust_references <- if (robust_reference == 'both') c('data_driven', 'same') else robust_reference

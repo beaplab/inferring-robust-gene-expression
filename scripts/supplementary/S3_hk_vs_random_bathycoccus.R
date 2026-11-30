@@ -4,7 +4,7 @@
 # Expression: MATOU metaT of the B. prasinos unigenes (blast hits of its transcriptome), summarised per
 # transcript (median over its unigenes) and sample. Abundance (Y): median MATOU metaG over its unigenes
 # per sample, in samples where >= 100 unigenes are expressed.
-#   A: adjusted R² of Y ~ geometric mean of the expression of 20 genes, for 1000 draws from the
+#   A: Pearson correlation r between Y and the geometric mean of the expression of 20 genes, for 1000 draws from the
 #      moderately expressed non-HK genes (25th-90th percentile of mean expression) and from the HK genes;
 #      red line: all HK genes
 #   B: example regressions (draw 5 of each set) and all HK genes; values in units of 1e-6
@@ -12,7 +12,7 @@
 # Inputs (data/raw/quantification/statistics, made by scripts/00_data_generation/supplementary/S3/):
 #   bathycoccus_prasinos_blast_92id.tsv, bathycoccus_prasinos_matou_{metaT,metaG}.tsv
 # Original: delving_into_florenciella src/eda/comparison_housekeeping_allgenes_bathy_matou.R (redrawn
-#   2026-11-18: adjusted R² in the histograms, legend). Its exhaustive / top-N search settings were unused.
+#   2026-11-18: adjusted R² in the histograms, legend; 2026-11-26: Pearson r instead of adjusted R²). Its exhaustive / top-N search settings were unused.
 # Run time: ~1 min.
 # The MATOU tables come from an earlier blast run than bathycoccus_prasinos_blast_92id.tsv (43 of their 5106
 # unigenes are not hits in it now; see scripts/00_data_generation/supplementary/S3/02_bathycoccus_matou_tables.R).
@@ -92,8 +92,8 @@ draws <- bind_rows(random = atrandom, housekeeping = housekeeping, .id = 'compar
     mutate(comparison = factor(comparison, levels = names(fill_colors)))
 draws %>%
     group_by(comparison) %>%
-    summarize(n = n(), median_adj_r2 = median(adj_r2)) %>%
-    mutate(all_hk_adj_r2 = all_hk$adj_r2) %>%
+    summarize(n = n(), median_r = median(r)) %>%
+    mutate(all_hk_r = all_hk$r, median_diff_hk_minus_random = median(housekeeping$r) - median(atrandom$r)) %>%
     print()
 
 # --- figure ----------------------------------------------------------------------------------------
@@ -101,15 +101,15 @@ fill_labels <- c(random = str_glue('{N_DRAWS} draws of {K} genes\nfrom all genes
                  housekeeping = str_glue('{N_DRAWS} draws of {k_hk} genes\nfrom the {n_hk} housekeeping genes'))
 
 plot_comparison <- draws %>%
-    ggplot(aes(adj_r2)) +
+    ggplot(aes(r)) +
     geom_histogram(aes(fill = comparison), bins = 50, alpha = 0.75, position = 'identity') +
-    geom_vline(aes(xintercept = all_hk$adj_r2, colour = 'allhk'), linewidth = 1.2) +
+    geom_vline(aes(xintercept = all_hk$r, colour = 'allhk'), linewidth = 1.2) +
     scale_colour_manual(values = c(allhk = allhk_color),
                         labels = c(allhk = str_glue('All {n_hk}\nhousekeeping genes')), name = NULL) +
     scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
     scale_x_continuous(expand = expansion(mult = c(0.02, 0.02))) +
     scale_fill_manual(values = fill_colors, labels = fill_labels, name = NULL) +
-    labs(y = 'Count', x = expression(paste('Adjusted ', R^{2}))) +
+    labs(y = 'Count', x = 'Pearson correlation (r)') +
     guides(colour = guide_legend(order = 2), fill = guide_legend(order = 1)) +
     theme_bw() +
     theme(legend.position = 'inside', legend.position.inside = c(0.02, 0.98),
@@ -120,14 +120,14 @@ plot_comparison <- draws %>%
 # metaG vs geometric mean of a gene set, in units of 1e-6
 plot_relationship <- function(genes, gene_mat, colorline, title) {
     gm <- geom_mean_rows(gene_mat[, genes, drop = FALSE])
-    adj <- fit_geomean_model(genes, gene_mat, Y)$adj_r2
+    r <- fit_geomean_model(genes, gene_mat, Y)$r
     tibble(gm = gm * 1e6, metag = Y * 1e6) %>%
         ggplot(aes(gm, metag)) +
         geom_point(shape = 21, size = 1.2) +
         geom_smooth(method = 'lm', formula = y ~ x, color = colorline) +
         scale_x_continuous(n.breaks = 4) +
         scale_y_continuous(n.breaks = 4) +
-        labs(title = title, subtitle = sprintf('adj. R² = %.2f', adj),
+        labs(title = title, subtitle = sprintf('r = %.2f', r),
              y = expression(paste('metaG median abundance (', 10^{-6}, ')')),
              x = expression(paste('metaT geometric mean (', 10^{-6}, ')'))) +
         theme_classic() +

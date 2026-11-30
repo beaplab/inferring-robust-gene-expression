@@ -9,7 +9,7 @@
 #         epang_multiplicities_metaT_rawcounts jplaces of the samples with metadata)
 #         data/raw/placement/epang_multiplicities_metaG/<gene>     metaG values
 # Output: data/intermediate/supplementary/S9/<gene>_metaT_metaG_pergene_counts.tsv.gz
-#           (sample, geneid, count_metat, count_metag; also used by S6/01 step 3)
+#           (sample, geneid, count_metat, count_metag; also used by S7/01 step 3)
 #         data/intermediate/supplementary/S9/<gene>_metagratio_jplace/<sample code>.jplace.gz
 #           (the copy used for the paper: data/raw/placement/<gene>_metagratios_jplace/<gene>)
 # Next:   Rscript scripts/00_data_generation/fig7/03_hkratio_factorization.R <gene> metagratio

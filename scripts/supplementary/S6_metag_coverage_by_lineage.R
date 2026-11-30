@@ -1,20 +1,23 @@
-# Supplementary Figure S5: share of the metaT of Flavodoxin, SIT and NRT2 with a metagenomic counterpart,
+# Supplementary Figure S6: share of the metaT of Flavodoxin, SIT and NRT2 with a metagenomic counterpart,
 # by lineage.
 #
 # Only metaT samples with a paired metaG sample (same station, depth and size fraction) are used; the
 # facet title gives how many there are and how much of the gene's metaT they hold. Per lineage of the
 # placement branch, the bars split the normalised metaT into unigenes with metaG reads in the paired
-# sample (blue) and without them (grey: these get a metaT/metaG ratio of 0); the diamond is the same
-# share counted over unigene x sample pairs. Right: share of the gene's metaT held by the lineage.
+# sample (blue) and without them (grey: these get a metaT/metaG ratio of 0); the number next to the bar
+# is the blue share. The diamond is the mean over paired samples of the % of the lineage's unigenes
+# expressed in a sample that have metaG reads in it (each sample weighs the same; samples where the
+# lineage has no metaT are left out). The share of the gene's metaT held by each lineage is only written
+# to the tsv.
 #
-# Input:  data/intermediate/supplementary/S5/<gene>.tsv.gz
-#         (scripts/00_data_generation/supplementary/S5/01_unigene_metaT_metaG_lineage.R)
+# Input:  data/intermediate/supplementary/S6/<gene>.tsv.gz
+#         (scripts/00_data_generation/supplementary/S6/01_unigene_metaT_metaG_lineage.R)
 # Original: gene_explorer scripts/figures/metag_coverage_by_lineage.R (plot of section 4 of
 #           scripts/analysis/phyloplacement_ratio_factorization_comparison.qmd)
 # Run time: ~30 s.
 # R: the paper figure was drawn with R 4.5 / ggplot2 4.0.2 (/usr/local/bin/Rscript), which reproduces it
 #    pixel for pixel; R 4.1 (/usr/bin/Rscript) gives the same numbers with small rendering differences.
-# Output: results/figures/supplementary/S5_metag_coverage_by_lineage.{pdf,png,tsv} (tsv: plotted numbers)
+# Output: results/figures/supplementary/S6_metag_coverage_by_lineage.{pdf,png,tsv} (tsv: plotted numbers)
 
 source('R/load.R')
 
@@ -22,23 +25,26 @@ genes <- c('Flavodoxin', 'SIT', 'NRT2')
 covered_colors <- c('metaT with metaG in the paired sample' = '#2a78d6',
                     'metaT without metaG (ratio = 0)' = '#d4d4d4')
 mixed_label <- 'Branches shared by several groups'
-outfile <- 'supplementary/S5_metag_coverage_by_lineage'
+outfile <- 'supplementary/S6_metag_coverage_by_lineage'
+diamond_label <- 'Mean % of genes with metaG signal per sample'
 
-data <- map(set_names(genes), ~read_tsv(p('intermediate', 'supplementary', 'S5', str_c(.x, '.tsv.gz')),
+data <- map(set_names(genes), ~read_tsv(p('intermediate', 'supplementary', 'S6', str_c(.x, '.tsv.gz')),
                                          show_col_types = FALSE))
 
 # Summaries ---------------------------------------------------------------------------------------------
 
 group_levels <- c('All lineages', names(group_colors), mixed_label)
 
-# per gene and lineage: unigene x sample pairs, share of pairs and of metaT with metaG, share of the gene
+# per gene and lineage: unigene x sample pairs, samples, mean per-sample % of unigenes with metaG, share of
+# metaT with metaG, share of the gene
 coverage <- imap_dfr(data, function(d, gene) {
     paired <- filter(d, metag_sample)
     bind_rows(paired, mutate(paired, group = 'All lineages')) %>%
         mutate(group = recode(group, mixed = mixed_label)) %>%
         group_by(group) %>%
         summarize(pairs = n(),
-                  pairs_covered = mean(has_metag),
+                  lineage_samples = n_distinct(sample_code),
+                  genes_covered = mean(tapply(has_metag, sample_code, mean)),   # mean of per-sample %
                   mass_covered = sum(metaT[has_metag]) / sum(metaT),
                   share_of_gene = sum(metaT) / sum(paired$metaT),
                   .groups = 'drop') %>%
@@ -70,28 +76,21 @@ bars <- plot_df %>%
               `metaT without metaG (ratio = 0)` = 1 - mass_covered) %>%
     pivot_longer(c(-gene, -row, -group), names_to = 'part', values_to = 'value') %>%
     mutate(part = factor(part, levels = rev(names(covered_colors))))
-inside <- 0.2   # covered share above which its label goes inside the bar (white)
 
 fig <- ggplot(plot_df, aes(y = row)) +
     geom_col(data = bars, aes(x = value, fill = part), width = 0.72) +
-    geom_point(aes(x = pairs_covered, shape = 'Unigene × sample pairs with metaG (unweighted)'),
+    geom_point(aes(x = genes_covered, shape = diamond_label),
                size = 2, fill = 'black', colour = 'white', stroke = 0.4) +
-    geom_text(aes(x = mass_covered, label = scales::percent(mass_covered, 1)),
-              hjust = 1.15, size = 2.6, colour = 'white', fontface = 'bold',
-              data = ~filter(.x, mass_covered >= inside)) +
-    geom_text(aes(x = mass_covered, label = scales::percent(mass_covered, 1)),
-              hjust = -0.2, size = 2.6, colour = 'grey15', fontface = 'bold',
-              data = ~filter(.x, mass_covered < inside)) +
-    geom_text(aes(x = 1.03, label = scales::percent(share_of_gene, 0.1)), hjust = 0, size = 2.5, colour = 'grey30') +
-    geom_text(data = sample_info, aes(x = 1.03, y = Inf, label = 'Share of\ngene metaT'),
-              hjust = 0, vjust = -0.25, size = 2.3, colour = 'grey30', lineheight = 0.9, inherit.aes = FALSE) +
+    # label just past the bar end, or past the diamond when that lies further right
+    geom_text(aes(x = pmax(mass_covered, genes_covered + 0.02), label = scales::percent(mass_covered, 1)),
+              hjust = -0.2, size = 2.6, colour = covered_colors[[1]], fontface = 'bold') +
     facet_wrap(~gene, nrow = 1) +
     scale_fill_manual(values = covered_colors, breaks = names(covered_colors), name = NULL) +
-    scale_shape_manual(values = c('Unigene × sample pairs with metaG (unweighted)' = 23), name = NULL) +
+    scale_shape_manual(values = set_names(23, diamond_label), name = NULL) +
     scale_x_continuous(labels = scales::label_percent(), breaks = c(0, 0.25, 0.5, 0.75, 1),
-                       limits = c(0, 1.22), expand = expansion(add = c(0, 0))) +
+                       limits = c(0, 1.1), expand = expansion(add = c(0, 0))) +
     coord_cartesian(clip = 'off') +
-    labs(x = 'Share of the lineage metaT (normalised expression), in samples with a paired metaG sample',
+    labs(x = 'Share of the metatranscriptomic expression with metagenomic signal',
          y = 'Lineage of the placement branch',
          title = 'How much of the metaT has a metagenomic counterpart') +
     theme_minimal(base_size = 9) +

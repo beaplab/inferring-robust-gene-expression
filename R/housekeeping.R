@@ -24,18 +24,19 @@ geom_mean_rows <- function(mat, pseudocount = 1e-6) {
     exp(rowMeans(log(mat)))
 }
 
-# Fit lm(Y ~ geometric mean of `genes`) and return adjusted R², R² and AIC
+# Fit lm(Y ~ geometric mean of `genes`) and return the Pearson correlation r, adjusted R², R² and AIC
 fit_geomean_model <- function(genes, gene_mat, Y) {
     gm  <- geom_mean_rows(gene_mat[, genes, drop = FALSE])
     fit <- lm(Y ~ gm)
     s   <- summary(fit)
-    list(adj_r2 = s$adj.r.squared,
+    list(r      = cor(gm, Y, method = 'pearson'),
+         adj_r2 = s$adj.r.squared,
          r2     = s$r.squared,
          aic    = AIC(fit))
 }
 
 # Draw `n_draws` random subsets of `k` genes (columns of gene_mat), fit the geometric-mean model
-# for each and return one row per subset (k, genes, adj_r2, r2, aic).
+# for each and return one row per subset (k, genes, r, adj_r2, r2, aic).
 # Subsets are drawn with replicate(sample()), so with the same seed the draws are the same as in the
 # original scripts (delving_into_florenciella src/eda/comparison_housekeeping_torandomgenes_*.R).
 sample_geomean_subsets <- function(gene_mat, Y, k, n_draws = 1000) {
@@ -48,6 +49,7 @@ sample_geomean_subsets <- function(gene_mat, Y, k, n_draws = 1000) {
         scores <- fit_geomean_model(genes, gene_mat, Y)
         tibble(k = k,
                genes = paste(sort(genes), collapse = ', '),
+               r = scores$r,
                adj_r2 = scores$adj_r2,
                r2 = scores$r2,
                aic = scores$aic)

@@ -269,9 +269,13 @@ order_clades <- function(counts) {
 # Per-clade violins between the low/high categories of the environmental variable.
 # counts: clade, count and envcat (two levels, low first).
 # text_size: size of the p/FC labels and the facet titles in pt; NULL keeps the defaults (8 pt)
-# log2_fc: show log2(high/low) of the medians (positive = higher with high values of the variable)
-# instead of the default low/high ratio
-plot_clade_violins <- function(counts, panel, text_size = NULL, point_size = 0.4, log2_fc = FALSE) {
+# Labels: p-value and fold change of the medians, high/low, signed: 2× = twice as high with high values
+# of the variable, -4× = four times lower (high/low = 0.25)
+signed_fc <- function(fc) {
+    ifelse(fc >= 1, str_c(signif(fc, 2), '×'), str_c('-', signif(1 / fc, 2), '×'))
+}
+
+plot_clade_violins <- function(counts, panel, text_size = NULL, point_size = 0.4) {
     label_size <- if (is.null(text_size)) 2.8 else text_size / .pt
     counts <- counts %>%
         filter(!is.na(envcat)) %>%
@@ -283,9 +287,8 @@ plot_clade_violins <- function(counts, panel, text_size = NULL, point_size = 0.4
     stats <- counts %>%
         group_by(clade) %>%
         summarize(p = wilcox.test(count ~ envcat)$p.value,
-                  fc = median(count[envcat == 'low']) / median(count[envcat == 'high'])) %>%
-        mutate(label = if (log2_fc) str_c(scales::label_pvalue(add_p = TRUE)(p), '\nlog2 FC ', round(-log2(fc), 2))
-                       else str_c(scales::label_pvalue(add_p = TRUE)(p), '\nFC ', round(fc, 1)))
+                  fc = median(count[envcat == 'high']) / median(count[envcat == 'low'])) %>%
+        mutate(label = str_c(scales::label_pvalue(add_p = TRUE)(p), '\nFC ', signed_fc(fc)))
 
     counts %>%
         ggplot(aes(x = envcat, y = count)) +
@@ -314,21 +317,21 @@ plot_clade_violins <- function(counts, panel, text_size = NULL, point_size = 0.4
 
 # Reads the panel's count table, adds the low/high category and draws the violins
 # text_size, point_size: NULL keeps the defaults of plot_clade_violins()
-plot_violins <- function(panel, text_size = NULL, point_size = NULL, log2_fc = FALSE) {
+plot_violins <- function(panel, text_size = NULL, point_size = NULL) {
     config <- env_variables[[panel$variable]]
     read_tsv(panel$counts, show_col_types = FALSE) %>%
         filter(!sample %in% panel$exclude_samples) %>%
         mutate(envcat = factor(.data[[config$column]] >= config$threshold, levels = c(FALSE, TRUE))) %>%
-        plot_clade_violins(panel, text_size = text_size, point_size = point_size %||% 0.4, log2_fc = log2_fc) +
+        plot_clade_violins(panel, text_size = text_size, point_size = point_size %||% 0.4) +
         theme(legend.position = 'none')
 }
 
 # One row: tree on the left, its clade violins on the right
 # taxonomy_legend: "inside" the tree panel or "none"
-panel_row <- function(panel, taxonomy_legend = 'inside', text_size = NULL, log2_fc = FALSE) {
+panel_row <- function(panel, taxonomy_legend = 'inside', text_size = NULL) {
     tree <- plot_tree(panel, text_size = text_size)
     if (taxonomy_legend == 'none') tree <- tree + guides(color = 'none')
-    tree | plot_violins(panel, text_size = text_size, log2_fc = log2_fc)
+    tree | plot_violins(panel, text_size = text_size)
 }
 
 # Manuscript styling of the factorization figures (Fig 7, Supplementary Fig S9) -------------------------
@@ -354,7 +357,7 @@ manuscript_panel <- function(panel) {
 
 # One row (tree + violins) of a manuscript figure; tag: panel letter, in bold before the title
 manuscript_row <- function(panel, tag, title, ...) {
-    row <- panel_row(manuscript_panel(panel), text_size = manuscript_text$strip, log2_fc = TRUE, ...) +
+    row <- panel_row(manuscript_panel(panel), text_size = manuscript_text$strip, ...) +
         patchwork::plot_layout(widths = c(1.4, 1))
     row[[1]] <- row[[1]] +
         ggtitle(str_glue('**{tag}** {title}')) +
